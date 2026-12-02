@@ -1,5 +1,7 @@
 # CloudBox
 
+**[Подробный запуск: отдельно и в экосистеме Mango, со скриншотами](docs/RUNNING_MODES_RU.md).**
+
 Self-hosted облачное хранилище в духе **Nextcloud**: один бинарник на Go + PostgreSQL. Веб-интерфейс встроен в бинарник, файлы лежат на диске или в S3 (Garage, SeaweedFS, Yandex Object Storage, Selectel), по желанию — в зашифрованном виде.
 
 ## Возможности
