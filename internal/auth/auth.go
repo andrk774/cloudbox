@@ -53,6 +53,7 @@ type Service struct {
 	// Действует и на Basic-auth (WebDAV, CalDAV/CardDAV, API): работают только пароли приложений.
 	// Администраторов не касается — как и вход в веб-интерфейс, чтобы не потерять доступ к серверу.
 	NoPasswordLogin bool
+	DisableBasic    bool
 
 	mu        sync.Mutex
 	basicHits map[string]basicEntry // кэш проверок Basic-auth для WebDAV (PBKDF2 дорогой)
@@ -63,7 +64,7 @@ type basicEntry struct {
 	exp time.Time
 }
 
-const userCols = `id, username, is_admin, quota_bytes, created_at, totp_enabled, email, oidc_sub IS NOT NULL`
+const userCols = `id, username, (mango_effective_role(id::text,is_admin::text,'true','false')='true'), quota_bytes, created_at, totp_enabled, email, (oidc_sub IS NOT NULL OR EXISTS(SELECT 1 FROM identity_links WHERE user_id=users.id))`
 
 func scanUser(s interface{ Scan(...any) error }) (*User, error) {
 	var u User
@@ -82,7 +83,7 @@ func (s *Service) CountUsers(ctx context.Context) (int, error) {
 	return n, err
 }
 
-// CreateUser создаёт пользователя. Самый первый пользователь всегда становится администратором.
+// CreateUser создаёт пользователя. Права администратора выдаются только явно через CLI или администратором.
 func (s *Service) CreateUser(ctx context.Context, username, password string, admin bool, quota int64) (*User, error) {
 	username = strings.TrimSpace(username)
 	if !usernameRe.MatchString(username) {
@@ -99,7 +100,7 @@ func (s *Service) CreateUser(ctx context.Context, username, password string, adm
 		quota = s.DefaultQuota
 	}
 	u, err := scanUser(s.DB.QueryRowContext(ctx, `INSERT INTO users (username, password_hash, is_admin, quota_bytes)
-		VALUES ($1, $2, $3 OR NOT EXISTS (SELECT 1 FROM users), $4) RETURNING `+userCols, username, hash, admin, quota))
+		VALUES ($1, $2, $3, $4) RETURNING `+userCols, username, hash, admin, quota))
 	var pe *pq.Error
 	if errors.As(err, &pe) && pe.Code == "23505" {
 		return nil, ErrUserExists
@@ -129,8 +130,8 @@ func (s *Service) GetUser(ctx context.Context, uid int64) (*User, error) {
 }
 
 func (s *Service) ListUsers(ctx context.Context) ([]User, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT u.id, u.username, u.is_admin, u.quota_bytes, u.created_at, u.totp_enabled, u.email,
-		u.oidc_sub IS NOT NULL, COALESCE((SELECT SUM(size) FROM versions v WHERE v.owner_id=u.id),0) FROM users u ORDER BY u.id`)
+	rows, err := s.DB.QueryContext(ctx, `SELECT u.id, u.username, (mango_effective_role(u.id::text,u.is_admin::text,'true','false')='true'), u.quota_bytes, u.created_at, u.totp_enabled, u.email,
+		(u.oidc_sub IS NOT NULL OR EXISTS(SELECT 1 FROM identity_links WHERE user_id=u.id)), COALESCE((SELECT SUM(size) FROM versions v WHERE v.owner_id=u.id),0) FROM users u ORDER BY u.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -147,6 +148,12 @@ func (s *Service) ListUsers(ctx context.Context) ([]User, error) {
 }
 
 func (s *Service) UpdateUser(ctx context.Context, uid int64, quota *int64, admin *bool) error {
+	if admin != nil {
+		var managed bool
+		if err := s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mango_role_managed WHERE user_id=$1::bigint::text)`, uid).Scan(&managed); err != nil { return err }
+		if managed { return errors.New("Права этого аккаунта управляются через Mango ID") }
+	}
+
 	if quota != nil {
 		if _, err := s.DB.ExecContext(ctx, `UPDATE users SET quota_bytes=$1 WHERE id=$2`, *quota, uid); err != nil {
 			return err
@@ -211,9 +218,9 @@ func (s *Service) UserBySession(ctx context.Context, tok string) (*User, error) 
 		return nil, ErrNotFound
 	}
 	h := secure.SHA256Hex(tok)
-	u, err := scanUser(s.DB.QueryRowContext(ctx, `SELECT u.id, u.username, u.is_admin, u.quota_bytes, u.created_at, u.totp_enabled,
-		u.email, u.oidc_sub IS NOT NULL
-		FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at > now()`, h))
+	u, err := scanUser(s.DB.QueryRowContext(ctx, `SELECT u.id, u.username, (mango_effective_role(u.id::text,u.is_admin::text,'true','false')='true'), u.quota_bytes, u.created_at, u.totp_enabled,
+		u.email, (u.oidc_sub IS NOT NULL OR EXISTS(SELECT 1 FROM identity_links WHERE user_id=u.id))
+		FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at > now() AND (NOT $2 OR s.method='oidc')`, h, s.DisableBasic))
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +236,10 @@ func (s *Service) DeleteSession(ctx context.Context, tok string) {
 }
 
 func (s *Service) Cleanup(ctx context.Context) {
+	s.DB.ExecContext(ctx, `DELETE FROM mobile_login_codes WHERE expires_at < now()`)
 	s.DB.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at < now()`)
+	s.DB.ExecContext(ctx, `DELETE FROM oidc_transactions WHERE expires_at < now()`)
+	s.DB.ExecContext(ctx, `DELETE FROM oidc_logout_replays WHERE expires_at < now()`)
 	s.DB.ExecContext(ctx, `DELETE FROM account_tokens WHERE expires_at < now()`)
 }
 
@@ -291,6 +301,9 @@ func (s *Service) DeleteAppPassword(ctx context.Context, uid, id int64) error {
 
 // CheckBasic проверяет логин/пароль для WebDAV: основной пароль или пароль приложения.
 func (s *Service) CheckBasic(ctx context.Context, username, password string) (*User, error) {
+	if s.DisableBasic {
+		return nil, ErrBadCredentials
+	}
 	cacheKey := secure.SHA256Hex(strings.ToLower(username) + "\x00" + password)
 	s.mu.Lock()
 	if s.basicHits == nil {
@@ -299,11 +312,22 @@ func (s *Service) CheckBasic(ctx context.Context, username, password string) (*U
 	e, ok := s.basicHits[cacheKey]
 	s.mu.Unlock()
 	if ok && time.Now().Before(e.exp) {
-		return s.GetUser(ctx, e.uid)
+		// A cached Basic login must not keep accepting the old username after
+		// a centralized rename; the stable account ID still belongs to the user.
+		u, err := s.GetUser(ctx, e.uid)
+		if err != nil {
+			return nil, err
+		}
+		if strings.EqualFold(u.Username, username) {
+			return u, nil
+		}
+		s.mu.Lock()
+		delete(s.basicHits, cacheKey)
+		s.mu.Unlock()
 	}
 
 	u, err := s.Authenticate(ctx, username, password)
-	if err == nil && (u.TOTP || (s.NoPasswordLogin && !u.IsAdmin)) {
+	if err == nil && (u.TOTP || s.NoPasswordLogin) {
 		// При включённой 2FA или входе только через OIDC основной пароль в WebDAV/API не работает —
 		// только пароли приложений.
 		u, err = nil, ErrBadCredentials

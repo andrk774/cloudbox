@@ -36,6 +36,7 @@ var (
 )
 
 type Node struct {
+	SHA256    string     `json:"sha256,omitempty"` // populated with the pinned version when opening content
 	ID        string     `json:"id"`
 	OwnerID   int64      `json:"-"`
 	ParentID  *string    `json:"parent_id"`

@@ -226,55 +226,68 @@ func (s *Service) CheckTicket(t string) (int64, bool) {
 
 var notUsernameChars = regexp.MustCompile(`[^a-zA-Z0-9_.-]+`)
 
-// OIDCUser находит пользователя по sub; при autoCreate создаёт нового с именем из preferred_username.
-// Если linkByName — существующий локальный пользователь с таким же именем привязывается к sub.
-func (s *Service) OIDCUser(ctx context.Context, sub, username, email string, autoCreate, linkByName bool) (*User, error) {
-	u, err := scanUser(s.DB.QueryRowContext(ctx, `SELECT `+userCols+` FROM users WHERE oidc_sub=$1`, sub))
-	if err == nil {
-		return u, nil
+// OIDCUser resolves identities exclusively by issuer and subject. It never links
+// an existing local account by email or display name and never grants admin.
+func (s *Service) OIDCUser(ctx context.Context, issuer, sub, username, email string, autoCreate bool) (*User, error) {
+	if issuer == "" || sub == "" {
+		return nil, errors.New("missing OIDC identity")
 	}
-	if !errors.Is(err, ErrNotFound) {
+	var uid int64
+	err := s.DB.QueryRowContext(ctx, `SELECT user_id FROM identity_links WHERE issuer=$1 AND subject=$2`, issuer, sub).Scan(&uid)
+	if err == nil {
+		return s.GetUser(ctx, uid)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	name := notUsernameChars.ReplaceAllString(username, "")
-	if len(name) < 3 {
-		if i := strings.Index(email, "@"); i > 0 {
-			name = notUsernameChars.ReplaceAllString(email[:i], "")
-		}
+	// Existing unscoped subjects require explicit operator migration, not automatic claiming.
+	var legacy bool
+	if err := s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE oidc_sub=$1)`, sub).Scan(&legacy); err != nil {
+		return nil, err
 	}
-	if len(name) > 32 {
-		name = name[:32]
-	}
-	if linkByName && name != "" {
-		res, err := s.DB.ExecContext(ctx, `UPDATE users SET oidc_sub=$1 WHERE lower(username)=lower($2) AND oidc_sub IS NULL`, sub, name)
-		if err != nil {
-			return nil, err
-		}
-		if n, _ := res.RowsAffected(); n > 0 {
-			return scanUser(s.DB.QueryRowContext(ctx, `SELECT `+userCols+` FROM users WHERE oidc_sub=$1`, sub))
-		}
+	if legacy {
+		return nil, errors.New("legacy OIDC identity requires verified issuer migration")
 	}
 	if !autoCreate {
-		return nil, errors.New("учётная запись не найдена — попросите администратора создать её")
+		return nil, errors.New("OIDC account is not provisioned")
+	}
+	name := notUsernameChars.ReplaceAllString(username, "")
+	if len(name) > 24 {
+		name = name[:24]
 	}
 	if len(name) < 3 {
-		name = "user" + secure.Token(4)
+		name = "user"
 	}
-	base := name
-	for i := 2; i < 50; i++ {
-		// случайный пароль: войти можно только через OIDC, пока пользователь не задаст свой
-		u, err = s.CreateUser(ctx, name, secure.Token(24), false, -1)
-		if errors.Is(err, ErrUserExists) {
-			name = fmt.Sprintf("%s%d", base, i)
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if _, err := s.DB.ExecContext(ctx, `UPDATE users SET oidc_sub=$1, email=$2 WHERE id=$3`, sub, email, u.ID); err != nil {
-			return nil, err
-		}
-		return s.GetUser(ctx, u.ID)
+	hash, err := secure.HashPassword(secure.Token(32))
+	if err != nil {
+		return nil, err
 	}
-	return nil, ErrUserExists
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	// Serialize concurrent provisioning for this exact identity, including a second callback.
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, fmt.Sprintf("%d:%s%s", len(issuer), issuer, sub)); err != nil {
+		return nil, err
+	}
+	err = tx.QueryRowContext(ctx, `SELECT user_id FROM identity_links WHERE issuer=$1 AND subject=$2`, issuer, sub).Scan(&uid)
+	if err == nil {
+		return s.GetUser(ctx, uid)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	// A random suffix avoids collision with a local account without adopting it.
+	name += "_" + secure.Token(4)
+	if err = tx.QueryRowContext(ctx, `INSERT INTO users(username,password_hash,is_admin,quota_bytes,email) VALUES($1,$2,false,$3,$4) RETURNING id`, name, hash, s.DefaultQuota, email).Scan(&uid); err != nil {
+		return nil, err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO identity_links(user_id,provider,issuer,subject,last_login_at) VALUES($1,'oidc',$2,$3,now())`, uid, issuer, sub); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.GetUser(ctx, uid)
 }

@@ -86,11 +86,17 @@ const canOffice = n => !n.is_dir && (state.usage?.office_exts || []).includes(ex
 const writable = n => n.can_write !== false;
 
 function toast(msg, err) {
+  if ([...$('#toasts').children].some(t => t.textContent === msg && t.classList.contains('err') === !!err)) return;
   const t = h('div', { class: 'toast' + (err ? ' err' : '') }, msg);
   $('#toasts').append(t);
   setTimeout(() => t.remove(), err ? 5000 : 2600);
 }
-const report = e => toast(e.message || String(e), true);
+function errorMessage(e) {
+  const message = e?.message || String(e);
+  return e instanceof TypeError && /fetch|network|load failed/i.test(message)
+    ? 'Не удалось связаться с сервером. Проверьте подключение и повторите попытку.' : message;
+}
+const report = e => toast(errorMessage(e), true);
 
 async function copyText(text) {
   try { await navigator.clipboard.writeText(text); toast('Скопировано'); }
@@ -184,7 +190,7 @@ async function loadMe() {
 }
 
 function renderAuth(st) {
-  let mode = st.first_user ? 'register' : 'login';
+  let mode = 'login';
   let ticket = null;
   const root = $('#root');
   const urlErr = new URLSearchParams(location.hash.split('?')[1] || '').get('error');
@@ -225,13 +231,14 @@ function renderAuth(st) {
     ] : [];
     root.replaceChildren(h('div', { class: 'auth' }, h('form', { class: 'auth-card', onsubmit: submit },
       h('div', { class: 'logo' }, h('div', { class: 'logo-mark' }, '☁'), 'CloudBox'),
-      h('h1', null, mode === 'login' ? 'Вход' : (st.first_user ? 'Создание администратора' : 'Регистрация')),
-      st.first_user ? h('div', { class: 'hint' }, 'Это первый запуск. Первый пользователь станет администратором.') : null,
+      h('h1', null, mode === 'login' ? 'Вход' : 'Регистрация'),
+      st.first_user ? h('div', { class: 'hint' }, 'Первый запуск. Администратор создаётся владельцем сервера через команду cloudbox useradd -admin.') : null,
       pwForm,
+      st.mango_id && mode === 'login' ? h('a', { class: 'btn primary', style: 'width:100%;justify-content:center;margin-top:10px;padding:10px;background:#ffa000;color:#171717', href: '/api/auth/oidc/mango/start' }, 'Войти с Mango ID') : null,
       st.oidc && mode === 'login' ? h('a', { class: 'btn' + (st.password_login ? '' : ' primary'), style: 'width:100%;justify-content:center;margin-top:10px;padding:10px', href: '/api/auth/oidc/start' }, '🔐 ' + st.oidc_name) : null,
       err,
       st.password_recovery && mode === 'login' ? h('button', { type: 'button', class: 'btn', onclick: () => renderRecovery(true) }, 'Забыли пароль?') : null,
-      !st.first_user && st.registration_open ? h('div', { class: 'auth-switch' },
+      st.registration_open ? h('div', { class: 'auth-switch' },
         mode === 'login' ? 'Нет аккаунта? ' : 'Уже есть аккаунт? ',
         h('a', { href: '#', onclick: e => { e.preventDefault(); mode = mode === 'login' ? 'register' : 'login'; draw(); } },
           mode === 'login' ? 'Зарегистрироваться' : 'Войти')) : null,
@@ -345,7 +352,8 @@ function renderQuota() {
 async function refreshUsage() { try { const d = await api('GET', '/api/me'); state.usage = d; renderQuota(); renderUnread(d.unread); } catch (_) {} }
 
 async function logout() {
-  await api('POST', '/api/auth/logout').catch(() => {});
+  const result = await api('POST', '/api/auth/oidc/logout').catch(() => null);
+  if (result?.logout_url) { location.assign(result.logout_url); return; }
   location.hash = ''; location.reload();
 }
 
@@ -359,17 +367,26 @@ async function loadSidebarTags() {
 }
 
 // ---------- маршрутизация ----------
+let routeRevision = 0;
 function route() {
+  const revision = ++routeRevision;
+  Connections.stop();
   if (location.hash.startsWith('#/recovery')) return;
   const [hpath] = location.hash.replace(/^#\/?/, '').split('?');
   const parts = hpath.split('/');
   const view = parts[0] || 'files';
   state.view = view; state.selected.clear();
-  const navKey = view === 'tag' ? 'tag-' + parts[1] : view;
+  const navKey = view === 'tag' ? 'tag-' + parts[1] : view === 'talk-external' ? 'talk' : view;
   for (const a of document.querySelectorAll('.nav a, .nav-tags a')) a.classList.toggle('active', a.dataset.view === navKey);
   els.actions.classList.toggle('hidden', view !== 'files' || !state.canWrite && !!parts[1]);
   if (view !== 'search') els.search.value = '';
   els.content.className = 'content';
+  // Do not leave the previous screen visible while the new request is pending.
+  els.content.replaceChildren(h('div', { class: 'empty', role: 'status' }, 'Загрузка…'));
+  setCrumbs([{ label: 'Загрузка…' }]);
+  state.items = [];
+  if (view !== 'talk' && typeof Talk !== 'undefined') Talk.view = null;
+  if (view === 'files') els.actions.classList.add('hidden');
   const run = {
     files: () => viewFiles(parts[1] || null),
     file: () => openFileLink(parts[1]),
@@ -377,11 +394,20 @@ function route() {
     tag: () => viewTag(+parts[1]),
     search: () => viewSearch(decodeURIComponent(parts.slice(1).join('/'))),
     talk: () => viewTalk(parts[1] || null), mail: viewMail, e2e: () => viewE2E(parts[1]),
+    'talk-external': () => Connections.viewChat(parts[1], parts[2]),
     gallery: viewGallery, notes: () => viewNotes(parts[1]), calendar: viewCalendar, contacts: viewContacts,
     activity: viewActivity, trash: viewTrash, shares: viewShares, settings: viewSettings, admin: viewAdmin,
     receive: () => viewFiles(null),
   }[view] || (() => viewFiles(null));
-  run().catch(report);
+  Promise.resolve().then(run).catch(e => {
+    if (revision !== routeRevision) return;
+    els.content.className = 'content';
+    els.actions.classList.add('hidden');
+    setCrumbs([{ label: 'Раздел недоступен' }]);
+    els.content.replaceChildren(h('div', { class: 'empty', role: 'alert' },
+      h('h2', {}, 'Не удалось загрузить раздел'), h('p', {}, errorMessage(e)),
+      h('button', { class: 'btn primary', onclick: route }, 'Повторить')));
+  });
 }
 
 function setCrumbs(list) {
@@ -397,9 +423,10 @@ function setCrumbs(list) {
 
 // ---------- файлы ----------
 async function viewFiles(parentId) {
+  const revision = routeRevision;
   state.parent = parentId;
   const d = await api('GET', '/api/files' + (parentId ? '?parent=' + parentId : ''));
-  if (state.view !== 'files' && state.view !== 'receive' || state.parent !== parentId) return;
+  if (revision !== routeRevision || state.view !== 'files' && state.view !== 'receive' || state.parent !== parentId) return;
   state.items = d.items; state.crumbs = d.breadcrumbs; state.canWrite = d.can_write; state.sharedBy = d.shared_by || null;
   els.actions.classList.toggle('hidden', !d.can_write);
   const head = d.shared_by
@@ -795,7 +822,8 @@ function qrDialog(text) {
 
 // ---------- панель свойств ----------
 async function detailsPanel(n, tab = 'info') {
-  const tabs = [['info', 'Сведения'], ['tags', 'Теги'], ['comments', 'Комментарии'], ...(n.is_dir ? [] : [['versions', 'Версии']]), ['activity', 'Журнал']];
+  const aiReady=await api('GET','/api/ai/status').then(x=>x.text).catch(()=>false);
+  const tabs = [...(!n.is_dir&&!n.e2e&&aiReady?[['ai','ИИ-пересказ']]:[]), ['info', 'Сведения'], ['tags', 'Теги'], ['comments', 'Комментарии'], ...(n.is_dir ? [] : [['versions', 'Версии']]), ['activity', 'Журнал']];
   const nav = h('div', { class: 'tabs' });
   const pane = h('div', { class: 'tab-pane' });
   const m = modal({ title: n.name, wide: true, body: [nav, pane] });
@@ -803,7 +831,7 @@ async function detailsPanel(n, tab = 'info') {
     tab = t;
     nav.replaceChildren(...tabs.map(([id, label]) => h('button', { class: 'tab' + (id === t ? ' active' : ''), onclick: () => show(id) }, label)));
     pane.replaceChildren(h('div', { class: 'hint' }, 'Загрузка…'));
-    try { await ({ info: detInfo, tags: detTags, comments: detComments, versions: detVersions, activity: detActivity })[t](n, pane, m); }
+    try { await ({ info: detInfo, tags: detTags, comments: detComments, versions: detVersions, activity: detActivity, ai: detAI })[t](n, pane, m); }
     catch (e) { pane.replaceChildren(h('div', { class: 'error' }, e.message)); }
   };
   show(tab);

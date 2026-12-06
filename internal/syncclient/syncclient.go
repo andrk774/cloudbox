@@ -48,6 +48,7 @@ type entry struct {
 }
 
 type state struct {
+	User       string           `json:"user"`
 	Server     string           `json:"server"`
 	RemoteRoot string           `json:"remote_root"`
 	Etag       string           `json:"etag"`
@@ -74,13 +75,14 @@ type client struct {
 }
 
 type syncer struct {
-	c      *client
-	local  string
-	remote string
-	st     state
-	dry    bool
-	stats  struct{ up, down, delL, delR, conflicts int }
-	log    func(format string, a ...any)
+	deleteApproval string
+	c              *client
+	local          string
+	remote         string
+	st             state
+	dry            bool
+	stats          struct{ up, down, delL, delR, conflicts int }
+	log            func(format string, a ...any)
 }
 
 // ExpandHome раскрывает ~ в начале пути.
@@ -193,9 +195,9 @@ func (s *syncer) loadState() {
 	if err == nil {
 		json.Unmarshal(b, &s.st)
 	}
-	if s.st.Server != s.c.base+"|"+s.remote {
+	if s.st.Server != s.c.base+"|"+s.remote || s.st.User != s.c.user {
 		// другая пара сервер/папка — начинаем заново (ничего не удаляем, только сравниваем)
-		s.st = state{Server: s.c.base + "|" + s.remote}
+		s.st = state{Server: s.c.base + "|" + s.remote, User: s.c.user}
 	}
 	if s.st.Entries == nil {
 		s.st.Entries = map[string]entry{}
@@ -294,9 +296,24 @@ func (s *syncer) scanRemote() (map[string]remoteEntry, string, bool, error) {
 	if err := s.c.json("GET", q, nil, &resp); err != nil {
 		return nil, "", false, err
 	}
+	// A successful HTTP status alone does not prove a complete snapshot. In
+	// particular, missing/null entries must never mean "delete local files".
+	if resp.Etag == "" || (!resp.Unchanged && resp.Entries == nil) ||
+		(resp.Unchanged && (s.st.Etag == "" || resp.Etag != s.st.Etag)) {
+		return nil, "", false, errors.New("неполный или несогласованный список файлов сервера; локальные файлы сохранены")
+	}
 	out := map[string]remoteEntry{}
 	e2e := map[string]bool{}
 	for _, e := range resp.Entries {
+		if err := validateRemotePath(e.Path); err != nil {
+			return nil, "", false, fmt.Errorf("некорректный путь в ответе сервера: %w", err)
+		}
+		if err := rejectSymlinkPath(s.local, e.Path); err != nil {
+			return nil, "", false, err
+		}
+		if _, exists := out[e.Path]; exists || e2e[e.Path] {
+			return nil, "", false, errors.New("повторяющийся путь в ответе сервера")
+		}
 		if e.E2E {
 			e2e[e.Path] = true
 			continue
@@ -364,9 +381,7 @@ func (s *syncer) run() error {
 	if err != nil {
 		var ae *apiError
 		if errors.As(err, &ae) && ae.Status == 404 && s.st.RemoteRoot != "" {
-			s.st.RemoteRoot = "" // папку на сервере удалили — пересоздадим
-			s.st.Entries = map[string]entry{}
-			return s.run()
+			return errors.New("папка синхронизации недоступна на сервере; файлы сохранены, проверьте папку и доступ")
 		}
 		return err
 	}
@@ -387,6 +402,9 @@ func (s *syncer) run() error {
 		}
 	}
 
+	if err := s.reviewDeletions(local, remote, etag); err != nil {
+		return err
+	}
 	paths := map[string]bool{}
 	for p := range local {
 		paths[p] = true
@@ -736,6 +754,9 @@ func (s *syncer) download(p string, r remoteEntry) error {
 	}
 	h := sha256.New()
 	_, err = io.Copy(io.MultiWriter(tmp, h), resp.Body)
+	if err == nil {
+		err = tmp.Sync()
+	}
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
@@ -771,11 +792,51 @@ func (s *syncer) conflict(p string, r remoteEntry) error {
 	if s.dry {
 		return nil
 	}
-	if err := os.Rename(s.abs(p), s.abs(cp)); err != nil {
+	if err := preserveConflict(s.abs(p), s.abs(cp)); err != nil {
 		return err
 	}
-	delete(s.st.Entries, p)
 	return s.download(p, r) // конфликтная копия загрузится следующим проходом как новый файл
+}
+
+// Keep the original until a complete, verified download atomically replaces it.
+// O_EXCL also protects copies made by another process or in the same minute.
+func preserveConflict(source, candidate string) error {
+	in, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	ext := filepath.Ext(candidate)
+	base := strings.TrimSuffix(candidate, ext)
+	for n := 0; ; n++ {
+		dst := candidate
+		if n > 0 {
+			dst = fmt.Sprintf("%s-%d%s", base, n, ext)
+		}
+		out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
+		if os.IsExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(out, in)
+		if err == nil {
+			err = out.Sync()
+		}
+		if closeErr := out.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			os.Remove(dst)
+			return err
+		}
+		return os.Chtimes(dst, info.ModTime(), info.ModTime())
+	}
 }
 
 func (s *syncer) trashLocal(p string) error {
@@ -809,12 +870,14 @@ func (s *syncer) trashRemote(p, id string) error {
 
 // Config — что и с чем синхронизировать.
 type Config struct {
-	Server   string // https://cloud.example.ru
-	User     string
-	Password string // пароль приложения из настроек CloudBox
-	Local    string // локальная папка (~ раскрывается)
-	Remote   string // папка на сервере, например /Документы
-	DryRun   bool   // только показать, что будет сделано
+	// DeleteApproval permits only the exact deletion plan identified by its token.
+	DeleteApproval string
+	Server         string // https://cloud.example.ru
+	User           string
+	Password       string // пароль приложения из настроек CloudBox
+	Local          string // локальная папка (~ раскрывается)
+	Remote         string // папка на сервере, например /Документы
+	DryRun         bool   // только показать, что будет сделано
 }
 
 // Stats — итог одного прохода.
@@ -848,8 +911,9 @@ func New(cfg Config, logf func(format string, a ...any)) (*Syncer, error) {
 		remote = "/"
 	}
 	s := &syncer{
-		c:     &client{base: strings.TrimRight(cfg.Server, "/"), user: cfg.User, pass: cfg.Password, http: &http.Client{Timeout: 0}},
-		local: abs, remote: remote, dry: cfg.DryRun, log: logf,
+		deleteApproval: cfg.DeleteApproval,
+		c:              &client{base: strings.TrimRight(cfg.Server, "/"), user: cfg.User, pass: cfg.Password, http: &http.Client{Timeout: 0}},
+		local:          abs, remote: remote, dry: cfg.DryRun, log: logf,
 	}
 	s.loadState()
 	return &Syncer{s: s}, nil

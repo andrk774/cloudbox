@@ -1,11 +1,9 @@
 package api
 
 import (
-	"archive/zip"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"path"
@@ -275,6 +273,9 @@ func serveBlob(w http.ResponseWriter, r *http.Request, b storage.Blob, n *files.
 	h.Set("Content-Type", ctype)
 	h.Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'")
 	h.Set("Cache-Control", "private, max-age=0, must-revalidate")
+	if n.SHA256 != "" {
+		h.Set("X-Checksum-SHA256", n.SHA256)
+	}
 	if n.VersionID != nil {
 		h.Set("ETag", `"`+*n.VersionID+`"`)
 	}
@@ -293,55 +294,6 @@ func (s *Server) zip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeZip(w, r, perm.Owner, n)
-}
-
-func (s *Server) writeZip(w http.ResponseWriter, r *http.Request, owner int64, root *files.Node) {
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", contentDisposition("attachment", root.Name+".zip"))
-	cw := &countingWriter{ResponseWriter: w}
-	zw := zip.NewWriter(cw)
-	defer func() { zw.Close(); metrics.DownloadBytes.Add(cw.n) }()
-	var walk func(n *files.Node, prefix string) error
-	walk = func(n *files.Node, prefix string) error {
-		if n.E2E {
-			return nil // шифротекст со случайными именами в архиве бесполезен — E2E-файлы скачивает веб-клиент
-		}
-		p := path.Join(prefix, n.Name)
-		if !n.IsDir {
-			b, _, err := s.Files.Open(r.Context(), owner, n.ID, "")
-			if err != nil {
-				return err
-			}
-			defer b.Close()
-			method := zip.Deflate
-			if strings.HasPrefix(n.Mime, "image/") || strings.HasPrefix(n.Mime, "video/") || strings.HasPrefix(n.Mime, "audio/") ||
-				strings.Contains(n.Mime, "zip") || strings.Contains(n.Mime, "compressed") {
-				method = zip.Store
-			}
-			fw, err := zw.CreateHeader(&zip.FileHeader{Name: p, Method: method, Modified: n.UpdatedAt})
-			if err != nil {
-				return err
-			}
-			_, err = io.Copy(fw, b)
-			return err
-		}
-		if _, err := zw.CreateHeader(&zip.FileHeader{Name: p + "/", Modified: n.UpdatedAt}); err != nil {
-			return err
-		}
-		children, err := s.Files.List(r.Context(), owner, &n.ID)
-		if err != nil {
-			return err
-		}
-		for i := range children {
-			if err := walk(&children[i], p); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	if err := walk(root, ""); err != nil {
-		zw.SetComment("ERROR: " + err.Error())
-	}
 }
 
 // ---------- изменение ----------

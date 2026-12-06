@@ -25,7 +25,11 @@ func main() {
 	remote := flag.String("remote", "/", "папка на сервере, например /Документы")
 	watch := flag.Duration("watch", 0, "повторять синхронизацию с этим интервалом (например 30s); 0 — один раз")
 	dry := flag.Bool("dry-run", false, "только показать, что будет сделано")
+	approval := flag.String("approve-deletions", "", "подтвердить конкретный план массового удаления по токену из ошибки; только один проход")
 	flag.Parse()
+	if *approval != "" && *watch != 0 {
+		log.Fatal("подтверждение удалений допустимо только без -watch")
+	}
 	if *pass == "" {
 		*pass = os.Getenv("CLOUDBOX_PASSWORD")
 	}
@@ -33,7 +37,7 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	s, err := syncclient.New(syncclient.Config{Server: *server, User: *user, Password: *pass, Local: *local, Remote: *remote, DryRun: *dry}, log.Printf)
+	s, err := syncclient.New(syncclient.Config{Server: *server, User: *user, Password: *pass, Local: *local, Remote: *remote, DryRun: *dry, DeleteApproval: *approval}, log.Printf)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -44,6 +48,9 @@ func main() {
 		start := time.Now()
 		if st, err := s.Run(); err != nil {
 			log.Printf("ошибка синхронизации: %v", err)
+			if *watch == 0 {
+				os.Exit(1)
+			}
 		} else if st.Changed() {
 			log.Printf("готово за %s: загружено %d, скачано %d, удалено локально %d, на сервере %d, конфликтов %d",
 				time.Since(start).Round(time.Millisecond), st.Up, st.Down, st.DelLocal, st.DelRemote, st.Conflicts)

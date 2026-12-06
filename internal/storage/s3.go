@@ -166,23 +166,37 @@ func (s *S3) Get(ctx context.Context, key string) (Blob, error) {
 	if resp.StatusCode != 200 {
 		return nil, fmt.Errorf("S3 HEAD %s: HTTP %d", key, resp.StatusCode)
 	}
-	size, _ := strconv.ParseInt(resp.Header.Get("Content-Length"), 10, 64)
+	size, err := strconv.ParseInt(resp.Header.Get("Content-Length"), 10, 64)
+	if err != nil || size < 0 {
+		return nil, errors.New("S3 HEAD: invalid Content-Length")
+	}
 	return &s3Blob{s: s, ctx: ctx, key: key, size: size}, nil
 }
 
 // s3Blob читает объект ленивыми Range-запросами, поэтому поддерживает Seek.
 type s3Blob struct {
-	s    *S3
-	ctx  context.Context
-	key  string
-	size int64
-	pos  int64
-	body io.ReadCloser
+	s       *S3
+	ctx     context.Context
+	key     string
+	size    int64
+	pos     int64
+	body    io.ReadCloser
+	readErr error
+	closed  bool
 }
 
 func (b *s3Blob) Size() int64 { return b.size }
 
 func (b *s3Blob) Read(p []byte) (int, error) {
+	if b.closed {
+		return 0, errors.New("S3 object is closed")
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if b.readErr != nil {
+		return 0, b.readErr
+	}
 	if b.pos >= b.size {
 		return 0, io.EOF
 	}
@@ -196,19 +210,35 @@ func (b *s3Blob) Read(p []byte) (int, error) {
 			resp.Body.Close()
 			return 0, fmt.Errorf("S3 GET %s: HTTP %d", b.key, resp.StatusCode)
 		}
+		if (b.pos != 0 && resp.StatusCode != http.StatusPartialContent) ||
+			(resp.StatusCode == http.StatusPartialContent && resp.Header.Get("Content-Range") != fmt.Sprintf("bytes %d-%d/%d", b.pos, b.size-1, b.size)) ||
+			(resp.ContentLength >= 0 && resp.ContentLength != b.size-b.pos) {
+			resp.Body.Close()
+			b.readErr = errors.New("S3 GET: invalid range response")
+			return 0, b.readErr
+		}
 		b.body = resp.Body
+	}
+	if int64(len(p)) > b.size-b.pos {
+		p = p[:b.size-b.pos]
 	}
 	n, err := b.body.Read(p)
 	b.pos += int64(n)
 	if err == io.EOF && b.pos < b.size {
 		b.body.Close()
 		b.body = nil
-		err = nil
+		err = io.ErrUnexpectedEOF
+	}
+	if err != nil && err != io.EOF {
+		b.readErr = err
 	}
 	return n, err
 }
 
 func (b *s3Blob) Seek(off int64, whence int) (int64, error) {
+	if b.closed {
+		return b.pos, errors.New("S3 object is closed")
+	}
 	var np int64
 	switch whence {
 	case io.SeekStart:
@@ -217,19 +247,26 @@ func (b *s3Blob) Seek(off int64, whence int) (int64, error) {
 		np = b.pos + off
 	case io.SeekEnd:
 		np = b.size + off
+	default:
+		return b.pos, errors.New("invalid seek whence")
 	}
 	if np < 0 {
 		return 0, errors.New("negative position")
 	}
-	if np != b.pos && b.body != nil {
+	if (np != b.pos || b.readErr != nil) && b.body != nil {
 		b.body.Close()
 		b.body = nil
 	}
 	b.pos = np
+	b.readErr = nil
 	return np, nil
 }
 
 func (b *s3Blob) Close() error {
+	if b.closed {
+		return nil
+	}
+	b.closed = true
 	if b.body != nil {
 		return b.body.Close()
 	}

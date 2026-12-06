@@ -1,10 +1,16 @@
 import 'package:flutter/material.dart';
+import 'dart:io';
+import 'package:path_provider/path_provider.dart';
 
 import '../api.dart';
 import '../autoupload.dart';
 import '../storage.dart';
 import '../background.dart';
+import '../background_notifications.dart';
 import '../offline.dart';
+import '../archive_operations.dart';
+import '../fcm_push.dart';
+import 'fcm_settings.dart';
 import 'login.dart';
 
 /// Настройки: учётная запись, место, автозагрузка фото, выход.
@@ -18,6 +24,8 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   User? _me;
   bool _auto = false;
+  bool _notifications = false;
+  bool _notificationBusy = false;
   String? _status;
 
   @override
@@ -25,6 +33,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.initState();
     widget.api.me().then((u) => mounted ? setState(() => _me = u) : null).catchError((_) {});
     AutoUpload.enabled().then((v) => mounted ? setState(() => _auto = v) : null);
+    BackgroundNotifications.enabled().then((v) => mounted ? setState(() => _notifications = v) : null);
   }
 
   Future<void> _toggle(bool on) async {
@@ -73,11 +82,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _logout() async {
+    await FcmPush.disable();
+    try { await widget.api.logoutSession().timeout(const Duration(seconds: 5)); } catch (_) { /* Local sign-out remains available offline. */ }
+    try { await BackgroundNotifications.setEnabled(false); } catch (_) { /* Account removal also stops polling. */ }
     await AutoUpload.disable();
     try { await BackgroundUpload.cancel(); } catch (_) { /* Signing out must remain possible. */ }
     final store = await OfflineStore.forAccount(widget.api.base.toString(), widget.api.user);
+    await ArchiveOperations.clearAccount(widget.api);
     await Storage.clear();
     await store.clear();
+    final cache = await getTemporaryDirectory();
+    final previews = Directory('${cache.path}/previews/${OfflineStore.accountKey(widget.api.base.toString(), widget.api.user)}');
+    try { if (await previews.exists()) await previews.delete(recursive: true); } catch (_) { /* Account-scoped cache is inaccessible to another account. */ }
     if (!mounted) return;
     Navigator.of(context).pushAndRemoveUntil(MaterialPageRoute(builder: (_) => const LoginScreen()), (_) => false);
   }
@@ -103,6 +119,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const ListTile(leading: Icon(Icons.warning, color: Colors.orange), title: Text('Подключение без HTTPS'),
               subtitle: Text('Пароль и файлы передаются открытым текстом — используйте только в домашней сети')),
         const Divider(),
+        const FcmSettings(),
+        if (BackgroundNotifications.supported) SwitchListTile(
+          secondary: const Icon(Icons.notifications),
+          title: const Text('Фоновые уведомления без Google'),
+          subtitle: const Text('Проверка примерно раз в 15 минут. В режиме сна возможна задержка. Первая проверка запоминает текущие уведомления.'),
+          value: _notifications,
+          onChanged: _notificationBusy ? null : (value) async {
+            setState(() => _notificationBusy = true);
+            try {
+              final enabled = await BackgroundNotifications.setEnabled(value);
+              if (mounted) { setState(() {
+                _notifications = enabled;
+                _status = value && !enabled ? 'Разрешите уведомления в настройках телефона.' : null;
+              }); }
+            } catch (_) {
+              if (mounted) setState(() => _status = 'Не удалось изменить фоновую проверку. Повторите попытку.');
+            } finally {
+              if (mounted) setState(() => _notificationBusy = false);
+            }
+          },
+        ),
         SwitchListTile(
           secondary: const Icon(Icons.photo_library),
           title: const Text('Автозагрузка фото и видео'),

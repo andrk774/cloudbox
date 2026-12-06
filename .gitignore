@@ -5,3 +5,14 @@
 /cloudbox-sync
 /dist/
 /backups/
+
+/mobile/android/app/google-services.json
+
+# Local publication artifacts and credentials
+/artifacts/
+/output/
+**/*.private.json
+**/*.private.env
+*.dpapi
+*.p12
+*.pfx

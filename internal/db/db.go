@@ -17,6 +17,11 @@ import (
 var migrations embed.FS
 
 func Open(ctx context.Context, url string) (*sql.DB, error) {
+	return OpenWithMigrations(ctx, url, true)
+}
+
+// OpenWithMigrations permits a DML-only runtime role after a separate migration job.
+func OpenWithMigrations(ctx context.Context, url string, apply bool) (*sql.DB, error) {
 	d, err := sql.Open("postgres", url)
 	if err != nil {
 		return nil, err
@@ -34,15 +39,32 @@ func Open(ctx context.Context, url string) (*sql.DB, error) {
 		time.Sleep(time.Second)
 	}
 	if lastErr != nil {
+		d.Close()
 		return nil, fmt.Errorf("postgres недоступен: %w", lastErr)
 	}
-	if err := migrate(ctx, d); err != nil {
-		return nil, err
+	var schemaErr error
+	if apply {
+		schemaErr = migrate(ctx, d)
+	} else {
+		schemaErr = checkSchema(ctx, d)
+	}
+	if schemaErr != nil {
+		d.Close()
+		return nil, schemaErr
 	}
 	return d, nil
 }
 
 func migrate(ctx context.Context, d *sql.DB) error {
+	conn, err := d.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err = conn.ExecContext(ctx, `SELECT pg_advisory_lock(917332801)`); err != nil {
+		return err
+	}
+	defer conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock(917332801)`)
 	if _, err := d.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`); err != nil {
 		return err
 	}
@@ -74,6 +96,23 @@ func migrate(ctx context.Context, d *sql.DB) error {
 		}
 		if err := tx.Commit(); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func checkSchema(ctx context.Context, d *sql.DB) error {
+	names, err := fs.Glob(migrations, "migrations/*.sql")
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		var exists bool
+		if err := d.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE name=$1)`, name).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return fmt.Errorf("pending migration %s: run cloudbox migrate with the migration role", name)
 		}
 	}
 	return nil

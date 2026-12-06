@@ -295,8 +295,11 @@ function davInfoDialog(info, cols) {
 
 // ---------- контакты ----------
 async function viewContacts() {
+  Connections.stop();
+  const contactsRoute = location.hash;
   setCrumbs([{ label: 'Контакты' }]);
   const [list, info, cols] = await Promise.all([api('GET', '/api/contacts'), api('GET', '/api/pim'), api('GET', '/api/calendars')]);
+  if (location.hash !== contactsRoute) return;
   const q = h('input', { type: 'search', placeholder: 'Найти контакт…' });
   const body = h('div', { class: 'contacts' });
   const draw = () => {
@@ -327,6 +330,7 @@ async function viewContacts() {
           viewContacts();
         } }] });
     } }, '＋ Контакт')), body);
+  await Connections.mountContacts(els.content);
 }
 
 // ---------- журнал ----------
@@ -346,10 +350,26 @@ async function viewSettings() {
   await refreshUsage();
   const u = state.usage;
   const me = u.user;
+  const authStatus = await api('GET', '/api/auth/status');
+  const identities = await api('GET', '/api/auth/identities');
+  const proofPassword = h('input', {id:'identity-password',type:'password',autocomplete:'current-password',placeholder:'Текущий локальный пароль'});
+  const proofCode = h('input', {id:'identity-code',type:'text',autocomplete:'one-time-code',spellcheck:'false',autocapitalize:'off',placeholder:'Код из приложения или код восстановления'});
+  const identityProof = () => ({password:proofPassword.value,code:proofCode.value});
+  const linkIdentity = async (path) => {try {const r=await api('POST',path,identityProof());location.assign(r.authorization_url);}catch(e){report(e);}};
+  const identityCard = h('div',{class:'card'},h('h2',null,'Способы входа'),
+    h('p',{class:'hint'},'Привязка требует текущего пароля с 2FA либо повторного входа через провайдера не более 5 минут назад. Совпадение email не связывает аккаунты.'),
+    authStatus.password_login ? h('div',{class:'row'},
+      h('div',null,h('label',{for:'identity-password'},'Текущий локальный пароль'),proofPassword),
+      me.totp_enabled ? h('div',null,h('label',{for:'identity-code'},'Код 2FA'),proofCode):null):null,
+    ...identities.map(i=>h('div',{class:'list-row'},h('span',{class:'grow'},i.issuer),h('button',{class:'btn danger',onclick:async()=>{try{await api('DELETE','/api/auth/identities/'+i.id,identityProof());viewSettings();}catch(e){report(e);}}},'Отвязать'))),
+    authStatus.mango_id ? h('button',{class:'btn',onclick:()=>linkIdentity('/api/auth/oidc/mango/link')},'Привязать Mango ID'):null,
+    authStatus.oidc ? h('button',{class:'btn',onclick:()=>linkIdentity('/api/auth/oidc/link')},'Привязать '+authStatus.oidc_name):null,
+    authStatus.mango_id ? h('a',{class:'btn',href:'/api/auth/oidc/mango/start?reauth=1'},'Повторный вход Mango ID'):null,
+    authStatus.oidc ? h('a',{class:'btn',href:'/api/auth/oidc/start?reauth=1'},'Повторный вход '+authStatus.oidc_name):null);
   const recovery = await api('GET', '/api/me/recovery');
   const recoveryEmail = h('input', { type: 'email', value: recovery.email, autocomplete: 'email', placeholder: 'email@example.ru' });
   const recoveryPassword = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'Текущий пароль' });
-  const recoveryCode = h('input', { autocomplete: 'one-time-code', placeholder: 'Код 2FA или код восстановления' });
+  const recoveryCode = h('input', { type: 'text', autocomplete: 'one-time-code', placeholder: 'Код 2FA или код восстановления' });
   const sec = (title, ...kids) => h('div', { class: 'card' }, h('h2', null, title), ...kids);
   const apList = h('div'), sesList = h('div'), loginList = h('div'), tfa = h('div');
 
@@ -362,11 +382,11 @@ async function viewSettings() {
   };
   const loadSessions = async () => {
     const list = await api('GET', '/api/me/sessions');
-    sesList.replaceChildren(...list.map(s => h('div', { class: 'list-row' },
+    sesList.replaceChildren(...h('div', null, list.map(s => h('div', { class: 'list-row' },
       h('div', { class: 'grow' }, uaName(s.user_agent), s.current ? h('span', { class: 'badge cur' }, 'это устройство') : null,
         h('div', { class: 'sub' }, `${s.ip || '—'} · вход ${fmtDate(s.created_at)} (${s.method}) · активность ${fmtDate(s.last_seen)}`)),
       s.current ? null : h('button', { class: 'btn danger', onclick: async () => { await api('DELETE', '/api/me/sessions/' + s.id); loadSessions(); } }, 'Завершить'))),
-      list.length > 1 ? h('button', { class: 'btn', style: 'margin-top:10px', onclick: async () => { await api('DELETE', '/api/me/sessions'); toast('Остальные сеансы завершены'); loadSessions(); } }, 'Завершить все остальные') : null);
+      list.length > 1 ? h('button', { class: 'btn', style: 'margin-top:10px', onclick: async () => { await api('DELETE', '/api/me/sessions'); toast('Остальные сеансы завершены'); loadSessions(); } }, 'Завершить все остальные') : null).childNodes);
   };
   const loadLogins = async () => {
     const list = await api('GET', '/api/me/logins');
@@ -412,7 +432,7 @@ async function viewSettings() {
   const apName = h('input', { type: 'text', placeholder: 'например: Ноутбук, Телефон, rclone, cloudbox-sync' });
   const davUrl = u.webdav_url;
   const pimInfo = await api('GET', '/api/pim');
-  els.content.replaceChildren(
+  els.content.replaceChildren(...h('div', null,
     me.oidc ? null : sec('✉️ Восстановление пароля',
       h('p', { class: 'hint' }, recovery.email ? 'Подтверждённый email: ' + recovery.email : 'Добавьте email и подтвердите его по ссылке из письма.'),
       recovery.enabled ? [recoveryEmail, recoveryPassword, me.totp_enabled ? recoveryCode : null,
@@ -438,6 +458,7 @@ async function viewSettings() {
             loadAP();
           } catch (e) { report(e); }
         } }, 'Создать'))),
+    identityCard,
     sec('💻 Сеансы', sesList),
     sec('📋 Журнал входов', loginList),
     sec('🗂 Подключение как сетевой диск (WebDAV)',
@@ -468,7 +489,8 @@ async function viewSettings() {
     sec('💾 Хранилище',
       h('div', null, 'Занято: ', fmtSize(u.used_bytes), u.quota_bytes > 0 ? ' из ' + fmtSize(u.quota_bytes) : ' (без ограничения)'),
       h('div', { class: 'hint' }, 'Учитываются все версии файлов и корзина. Максимальный размер файла: ' + fmtSize(u.max_upload_bytes) +
-        (u.encryption ? '. Файлы на сервере хранятся в зашифрованном виде (AES-256-GCM).' : '.'))));
+        (u.encryption ? '. Файлы на сервере хранятся в зашифрованном виде (AES-256-GCM).' : '.')))).childNodes);
+  if(me.is_admin) els.content.append(await aiSettingsCard());
   drawTFA();
   loadAP().catch(report); loadSessions().catch(report); loadLogins().catch(report);
 }

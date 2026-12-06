@@ -13,6 +13,13 @@ import (
 )
 
 type Config struct {
+	SocialNetURL string
+	SocialNetClientID string
+	SocialNetClientSecret string
+	MessengerURL string
+	RedisURL          string
+	RedisPrefix       string
+	AuthMode          string // standalone | hybrid | ecosystem
 	SMTPHost          string
 	SMTPPort          string
 	SMTPUser          string
@@ -50,13 +57,16 @@ type Config struct {
 	BackupHour int
 	BackupKeep int
 
-	OIDCIssuer       string
-	OIDCClientID     string
-	OIDCClientSecret string
-	OIDCName         string // подпись кнопки входа
-	OIDCAutoCreate   bool
-	OIDCLinkByName   bool
-	PasswordLogin    bool // false — вход только через OIDC
+	OIDCIssuer        string
+	MangoIssuer       string
+	MangoClientID     string
+	MangoClientSecret string
+	OIDCClientID      string
+	OIDCClientSecret  string
+	OIDCName          string // подпись кнопки входа
+	OIDCAutoCreate    bool
+	OIDCLinkByName    bool
+	PasswordLogin     bool // false — вход только через OIDC
 
 	// TrustedProxies — CIDR через запятую, от которых принимаются X-Real-IP/X-Forwarded-For; "none" — никому.
 	TrustedProxies string
@@ -78,6 +88,12 @@ type Config struct {
 
 func Load() Config {
 	c := Config{
+		AuthMode: strings.ToLower(env("CB_AUTH_MODE", "standalone")),
+		SocialNetURL: env("CB_SOCIALNET_URL", ""),
+		SocialNetClientID: env("CB_SOCIALNET_CLIENT_ID", ""),
+		SocialNetClientSecret: env("CB_SOCIALNET_CLIENT_SECRET", ""),
+		MessengerURL: env("CB_MESSENGER_URL", ""),
+		RedisURL: env("CB_REDIS_URL", ""), RedisPrefix: env("CB_REDIS_PREFIX", "cloudbox:ratelimit:"),
 		SMTPHost:          env("CB_SMTP_HOST", ""),
 		SMTPPort:          env("CB_SMTP_PORT", "587"),
 		SMTPUser:          env("CB_SMTP_USER", ""),
@@ -111,14 +127,17 @@ func Load() Config {
 		BackupHour: int(envInt("CB_BACKUP_HOUR", 3)),
 		BackupKeep: int(envInt("CB_BACKUP_KEEP", 7)),
 
-		OIDCIssuer:       env("CB_OIDC_ISSUER", ""),
-		OIDCClientID:     env("CB_OIDC_CLIENT_ID", ""),
-		OIDCClientSecret: env("CB_OIDC_CLIENT_SECRET", ""),
-		OIDCName:         env("CB_OIDC_NAME", "Войти через SSO"),
-		OIDCAutoCreate:   envBool("CB_OIDC_AUTO_CREATE", true),
-		OIDCLinkByName:   envBool("CB_OIDC_LINK_BY_USERNAME", false),
-		PasswordLogin:    envBool("CB_PASSWORD_LOGIN", true),
-		TrustedProxies:   env("CB_TRUSTED_PROXIES", netx.DefaultTrustedProxies),
+		OIDCIssuer:        env("CB_OIDC_ISSUER", ""),
+		MangoIssuer:       env("CB_MANGO_ISSUER", ""),
+		MangoClientID:     env("CB_MANGO_CLIENT_ID", ""),
+		MangoClientSecret: env("CB_MANGO_CLIENT_SECRET", ""),
+		OIDCClientID:      env("CB_OIDC_CLIENT_ID", ""),
+		OIDCClientSecret:  env("CB_OIDC_CLIENT_SECRET", ""),
+		OIDCName:          env("CB_OIDC_NAME", "Войти через SSO"),
+		OIDCAutoCreate:    envBool("CB_OIDC_AUTO_CREATE", true),
+		OIDCLinkByName:    envBool("CB_OIDC_LINK_BY_USERNAME", false),
+		PasswordLogin:     envBool("CB_PASSWORD_LOGIN", true),
+		TrustedProxies:    env("CB_TRUSTED_PROXIES", netx.DefaultTrustedProxies),
 
 		STUNURLs:   env("CB_STUN_URLS", ""),
 		TURNURLs:   env("CB_TURN_URLS", ""),

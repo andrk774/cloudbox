@@ -18,6 +18,9 @@ import (
 )
 
 func (s *Server) recoveryEnabled() bool {
+	if s.Cfg.AuthMode == "ecosystem" {
+		return false
+	}
 	u, err := url.Parse(s.Cfg.PublicURL)
 	_, fromErr := auth.RecoveryEmail(s.Cfg.SMTPFrom)
 	return s.Cfg.SMTPHost != "" && fromErr == nil && err == nil && u.Host != "" &&
@@ -128,6 +131,10 @@ func (s *Server) forgotPassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) redeemRecovery(w http.ResponseWriter, r *http.Request) {
+	if s.Cfg.AuthMode == "ecosystem" {
+		writeErr(w, 403, "local authentication disabled")
+		return
+	}
 	if !s.allow(r, "redeem-recovery", 15, 15*time.Minute) {
 		writeErr(w, 429, "слишком много попыток")
 		return

@@ -36,6 +36,7 @@ import (
 	"github.com/andrk774/cloudbox/internal/netx"
 	"github.com/andrk774/cloudbox/internal/oidc"
 	"github.com/andrk774/cloudbox/internal/pim"
+	"github.com/andrk774/cloudbox/internal/push"
 	"github.com/andrk774/cloudbox/internal/storage"
 	"github.com/andrk774/cloudbox/internal/talk"
 	"github.com/andrk774/cloudbox/internal/wopi"
@@ -44,6 +45,9 @@ import (
 
 func main() {
 	cfg := config.Load()
+	if err := cfg.ValidateAuth(); err != nil {
+		log.Fatal(err)
+	}
 	setupLogging(cfg.LogFormat)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -62,14 +66,19 @@ func main() {
 		return
 	}
 
-	database, err := db.Open(ctx, cfg.DatabaseURL)
+	migrationCommand := len(os.Args) > 1 && os.Args[1] == "migrate"
+	database, err := db.OpenWithMigrations(ctx, cfg.DatabaseURL, migrationCommand || os.Getenv("CB_MIGRATE_ON_START") != "false")
 	if err != nil {
 		fatal(err)
 	}
 	defer database.Close()
+	if migrationCommand {
+		slog.Info("database migrations complete")
+		return
+	}
 
 	authSvc := &auth.Service{DB: database, DefaultQuota: cfg.DefaultQuotaMB << 20, Secret: cfg.Secret,
-		NoPasswordLogin: !cfg.PasswordLogin}
+		NoPasswordLogin: !cfg.LocalAuthEnabled(), DisableBasic: cfg.AuthMode == "ecosystem"}
 	if err := netx.SetTrustedProxies(cfg.TrustedProxies); err != nil {
 		fatal(fmt.Errorf("CB_TRUSTED_PROXIES: %w", err))
 	}
@@ -102,10 +111,42 @@ func main() {
 		WOPI: &wopi.Server{Files: fileSvc, Cfg: wopi.Config{EditorURL: cfg.WOPIEditorURL, DiscoveryURL: cfg.WOPIDiscoveryURL,
 			HostURL: cfg.WOPIHostURL, Secret: cfg.Secret}},
 	}
+	if key := os.Getenv("CB_FCM_CREDENTIALS_FILE"); key != "" {
+		sender, err := push.New(ctx, key)
+		if err != nil {
+			slog.Warn("FCM disabled: invalid service account configuration")
+		} else {
+			srv.Push = sender
+			go srv.RunPush(ctx)
+			slog.Info("FCM sender enabled")
+		}
+	}
+	if cfg.RedisURL != "" {
+		// Redis setup below is independent of push delivery.
+		lim, err := netx.NewRedisLimiter(cfg.RedisURL, cfg.RedisPrefix)
+		if err != nil {
+			fatal(err)
+		}
+		defer lim.Close()
+		if err = lim.Ping(ctx); err != nil {
+			fatal(fmt.Errorf("Redis rate limiter unavailable"))
+		}
+		srv.SharedLimiter = lim
+	}
 	if cfg.OIDCIssuer != "" {
 		srv.OIDC = oidc.New(oidc.Config{Issuer: cfg.OIDCIssuer, ClientID: cfg.OIDCClientID, ClientSecret: cfg.OIDCClientSecret,
 			RedirectURL: cfg.PublicURL + "/api/auth/oidc/callback"})
 		slog.Info("вход через OIDC включён", "issuer", cfg.OIDCIssuer)
+	}
+	if cfg.MangoIssuer != "" {
+		srv.MangoOIDC = oidc.New(oidc.Config{Issuer: cfg.MangoIssuer, ClientID: cfg.MangoClientID, ClientSecret: cfg.MangoClientSecret, RedirectURL: cfg.PublicURL + "/api/auth/oidc/mango/callback"})
+	}
+	for prefix, provider := range map[string]*oidc.Provider{"CB_OIDC": srv.OIDC, "CB_MANGO": srv.MangoOIDC} {
+		if provider != nil {
+			if err := provider.ConfigurePrivateIssuer(os.Getenv(prefix+"_PINNED_IPS"), os.Getenv(prefix+"_CA_FILE")); err != nil {
+				log.Fatal(err)
+			}
+		}
 	}
 	if cfg.WOPIEditorURL != "" {
 		slog.Info("онлайн-редактор", "url", cfg.WOPIEditorURL)
@@ -262,14 +303,12 @@ func runCommand(ctx context.Context, cfg config.Config, database *sql.DB, a *aut
 		if err != nil {
 			return err
 		}
-		w := os.Stdout
-		if *out != "-" {
-			if w, err = os.Create(*out); err != nil {
-				return err
-			}
-			defer w.Close()
+		var m *backup.Manifest
+		if *out == "-" {
+			m, err = backup.Create(ctx, cfg.DatabaseURL, database, st, os.Stdout, os.TempDir())
+		} else {
+			m, err = backup.CreateFile(ctx, cfg.DatabaseURL, database, st, *out, os.TempDir())
 		}
-		m, err := backup.Create(ctx, cfg.DatabaseURL, database, st, w, os.TempDir())
 		if err != nil {
 			return err
 		}
