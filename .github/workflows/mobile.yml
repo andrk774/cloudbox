@@ -72,4 +72,4 @@ jobs:
           path: mobile/build/app/outputs/flutter-apk/app-release.apk
       - name: Лог сервера
         if: failure()
-        run: cat server.log
+        run: if [ -f server.log ]; then cat server.log; fi

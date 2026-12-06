@@ -34,19 +34,21 @@ Future<void> openDownloadedPreview({
       await for (final chunk in bytes.timeout(const Duration(seconds: 60))) {
         if (!await accountIsCurrent()) throw const PreviewCancelled();
         size += chunk.length;
-        if (size > node.size)
+        if (size > node.size) {
           throw const FileSystemException(
             'Размер файла изменился. Обновите список и повторите.',
           );
+        }
         await sink.writeFrom(chunk);
       }
     } finally {
       await sink.close();
     }
-    if (size != node.size)
+    if (size != node.size) {
       throw const FileSystemException(
         'Файл загрузился не полностью. Повторите скачивание.',
       );
+    }
     if (!await accountIsCurrent()) return;
     await partial.rename(file.path);
     if (!await accountIsCurrent()) return;

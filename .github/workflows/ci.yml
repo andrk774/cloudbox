@@ -25,7 +25,16 @@ jobs:
         with:
           go-version: "1.27.4"
       - name: Системные утилиты (миниатюры, PDF, резервное восстановление)
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg poppler-utils postgresql-client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg poppler-utils postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-client-16
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+      - name: Версии утилит восстановления совпадают с PostgreSQL 16
+        run: |
+          pg_dump --version | grep -E 'PostgreSQL\) 16\.'
+          psql --version | grep -E 'PostgreSQL\) 16\.'
       - name: go vet
         run: go vet ./...
       - name: Unit-тесты
@@ -86,7 +95,7 @@ jobs:
           CB_URL=http://127.0.0.1:8080 CB_USER=andrey CB_PASS=$PASS DESKTOP=./cloudbox-desktop sh scripts/desktop-test.sh
       - name: Лог сервера
         if: failure()
-        run: cat server.log
+        run: if [ -f server.log ]; then cat server.log; fi
       - name: Снимок экрана видеозвонка
         if: always()
         uses: actions/upload-artifact@v7

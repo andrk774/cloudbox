@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
 import 'storage.dart';
+import 'fcm_registration.dart';
 
 @pragma('vm:entry-point')
 Future<void> cloudBoxFcmBackground(RemoteMessage message) async {
@@ -25,6 +26,7 @@ Future<void> cloudBoxFcmBackground(RemoteMessage message) async {
 class FcmPush {
   static final _prefs = SharedPreferencesAsync();
   static bool _listeners = false;
+  static Future<void>? _registration;
   static Future<bool> enabled() async =>
       Platform.isAndroid && (await _prefs.getBool('fcm_enabled') ?? false);
   static String accountKey(Account a) => sha256
@@ -41,9 +43,13 @@ class FcmPush {
     if (!_listeners) {
       _listeners = true;
       FirebaseMessaging.onMessage.listen((m) => receive(m).catchError((_) {}));
-      FirebaseMessaging.instance.onTokenRefresh.listen(
-        (_) => resume().catchError((_) {}),
-      );
+      FirebaseMessaging.instance.onRegistered.listen((fid) {
+        // Explicit registration already awaits this event. Do not call register()
+        // from the callback: register() emits onRegistered even for the same FID.
+        if (_registration == null) {
+          unawaited(_syncRegistered(fid).catchError((_) {}));
+        }
+      });
     }
   }
 
@@ -104,12 +110,44 @@ class FcmPush {
   }
 
   static Future<void> _register(Account a) async {
+    final pending = _registration ??= _requestRegistration(a);
+    try {
+      await pending;
+    } finally {
+      if (identical(_registration, pending)) _registration = null;
+    }
+  }
+
+  static Future<void> _requestRegistration(Account a) async {
     final binding = await _prefs.getString('fcm_binding');
     if (binding == null) return;
-    final token = await FirebaseMessaging.instance.getToken().timeout(
-      const Duration(seconds: 12),
+    final messaging = FirebaseMessaging.instance;
+    final fid = await waitForFcmRegistration(
+      events: messaging.onRegistered,
+      register: () => messaging.register(),
     );
-    if (token == null) throw StateError('Токен Firebase не получен');
+    await _saveRegistration(a, binding, fid);
+  }
+
+  static Future<void> _syncRegistered(String fid) async {
+    final a = await Storage.load();
+    final binding = await _prefs.getString('fcm_binding');
+    if (a == null || binding == null) return;
+    await _saveRegistration(a, binding, fid);
+  }
+
+  static Future<void> _saveRegistration(
+    Account a,
+    String binding,
+    String token,
+  ) async {
+    if (!await enabled() ||
+        await _prefs.getString('fcm_account') != accountKey(a) ||
+        await _prefs.getString('fcm_binding') != binding) {
+      return;
+    }
+    // The server's existing token field accepts FIDs during the FCM transition.
+    // Keep the old binding until registration succeeds, then remove its legacy token.
     final api = CloudBoxApi(a.server, a.user, a.password);
     try {
       final configured = await api.registerFcm(token, binding);
@@ -159,7 +197,7 @@ class FcmPush {
     }
     try {
       await FirebaseMessaging.instance.setAutoInitEnabled(false);
-      await FirebaseMessaging.instance.deleteToken();
+      await FirebaseMessaging.instance.unregister();
     } catch (_) {}
   }
 
