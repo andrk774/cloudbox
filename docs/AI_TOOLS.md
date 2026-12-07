@@ -1,10 +1,11 @@
 # Инструменты ИИ: cloudbox
 
 Подключён пакет `mango-ai-quality`: официальные SDK OpenAI/Anthropic и tiktoken.
-Общий исходный пакет: `C:/dev/mango-ecosystem/tools/ai-quality`.
+Общий исходный пакет: `tools/ai-quality` репозитория `mango-ecosystem`.
 
 ```powershell
-$aiPython = 'C:/dev/mango-ecosystem/tools/ai-quality/.venv/Scripts/python.exe'
+$aiRoot = Read-Host 'Путь к tools/ai-quality в репозитории mango-ecosystem'
+$aiPython = Join-Path $aiRoot '.venv/Scripts/python.exe'
 & $aiPython scripts/ai-quality.py doctor
 & $aiPython scripts/ai-quality.py validate
 & $aiPython scripts/ai-quality.py tokens README.md --chunk-size 800
@@ -23,5 +24,5 @@ $aiPython = 'C:/dev/mango-ecosystem/tools/ai-quality/.venv/Scripts/python.exe'
 `tiktoken` считает текст; служебная разметка сообщений, изображения и инструменты не включены.
 Для подготовки фрагментов: `tokens document.txt --chunks-out chunks.jsonl` (файл создаётся только если ещё не существует).
 
-Общий шлюз `C:/dev/mango-infrastructure/ai` поддерживает Claude через официальный Anthropic SDK.
+Общий шлюз `ai` репозитория `mango-infrastructure` поддерживает Claude через официальный Anthropic SDK.
 Для включения требуется ключ оператора и модель в разрешённом списке приложения; текущие боевые настройки автоматически не заменяются.

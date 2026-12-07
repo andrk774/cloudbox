@@ -31,7 +31,8 @@ proxy, когда инфраструктура позволяет это сде�
 удалённый файл вызывают конфликт. Общая команда:
 
 ```powershell
-python C:/dev/mango-infrastructure/ops/test_form_workflow.py
+$infrastructureRoot = Read-Host 'Путь к репозиторию mango-infrastructure'
+python (Join-Path $infrastructureRoot 'ops/test_form_workflow.py')
 ```
 
 Локальные интеграционные изменения ещё не опубликованы на рабочем сервере.
