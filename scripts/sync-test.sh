@@ -3,11 +3,14 @@
 #   CB_URL=http://127.0.0.1:8080 CB_USER=andrey CB_PASS=<пароль приложения> SYNC=./cloudbox-sync sh scripts/sync-test.sh
 set -u
 URL=${CB_URL:-http://127.0.0.1:8080}; U=$CB_USER; P=$CB_PASS; SYNC=${SYNC:-cloudbox-sync}
+for dependency in curl python3 sha256sum "$SYNC"; do
+    command -v "$dependency" >/dev/null 2>&1 || { echo "Missing test dependency: $dependency" >&2; exit 2; }
+done
 L=$(mktemp -d); FAILS=0
 ok()   { echo "OK   $1"; }
 bad()  { echo "FAIL $1"; FAILS=$((FAILS+1)); }
 chk()  { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
-api()  { curl -s -u "$U:$P" "$@"; }
+api()  { curl -fsS -u "$U:$P" "$@"; }
 run()  { CLOUDBOX_PASSWORD=$P $SYNC -server "$URL" -user "$U" -local "$L" -remote "/Синхронизация" 2>&1; }
 tree() { api "$URL/api/sync/tree?root=$ROOT" | python3 -c 'import json,sys; print("\n".join(sorted(e["path"] for e in json.load(sys.stdin)["entries"])))' 2>/dev/null; }
 nid()  { api "$URL/api/sync/tree?root=$ROOT" | python3 -c "import json,sys; print([e['id'] for e in json.load(sys.stdin)['entries'] if e['path']=='$1'][0])"; }

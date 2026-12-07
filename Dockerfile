@@ -1,4 +1,4 @@
-FROM golang:1.24-alpine AS build
+FROM golang:1.27.4-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -8,7 +8,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/cloudbox ./cmd/clo
 
 FROM alpine:3.22
 # ffmpeg — миниатюры видео, poppler-utils — миниатюры и поиск по PDF, postgresql-client — бэкапы
-RUN apk add --no-cache ca-certificates tzdata ffmpeg poppler-utils postgresql16-client \
+RUN apk add --no-cache ca-certificates tzdata ffmpeg poppler-utils postgresql17-client \
  && adduser -D -H -u 1000 cloudbox \
  && mkdir -p /data/blobs /data/tmp /backups && chown -R cloudbox /data /backups
 COPY --from=build /out/cloudbox /out/cloudbox-sync /usr/local/bin/

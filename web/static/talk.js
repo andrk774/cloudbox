@@ -147,6 +147,7 @@ Talk.dismissRing = function (room) { const el = Talk.rings.get(room); if (el) { 
 
 // ---------- раздел «Чат» ----------
 async function viewTalk(roomId) {
+  const revision = routeRevision;
   setCrumbs([{ label: 'Чат', href: '#/talk' }]);
   els.content.className = 'content talk-content';
   Talk.list = h('div', { class: 'talk-rooms' });
@@ -157,11 +158,14 @@ async function viewTalk(roomId) {
     } }, '🔔') : null;
   els.content.replaceChildren(h('div', { class: 'talk' + (roomId ? ' has-room' : '') },
     h('aside', { class: 'talk-side' },
+      Connections.tabs(),
       h('div', { class: 'talk-side-head' }, h('button', { class: 'btn primary', onclick: newChatDialog }, '＋ Новый чат'), notifyBtn),
       Talk.list),
     Talk.pane));
   Talk.view = null;
-  Talk.rooms = await api('GET', '/api/talk/rooms');
+  const rooms = await api('GET', '/api/talk/rooms');
+  if (revision !== routeRevision) return;
+  Talk.rooms = rooms;
   Talk.setUnread(Talk.rooms.reduce((s, r) => s + r.unread, 0));
   for (const r of Talk.rooms) if (r.call) Talk.calls[r.id] = r.call;
   Talk.drawRooms();
@@ -193,9 +197,11 @@ Talk.drawRooms = function () {
 };
 
 Talk.openRoom = async function (id) {
+  const revision = routeRevision;
   let room;
   try { room = await api('GET', '/api/talk/rooms/' + id); }
-  catch (e) { report(e); location.hash = '#/talk'; return; }
+  catch (e) { if (revision === routeRevision) throw e; return; }
+  if (revision !== routeRevision) return;
   const box = h('div', { class: 'talk-msgs' });
   const input = h('textarea', { rows: 1, placeholder: 'Сообщение…', maxlength: 4000 });
   const v = Talk.view = { id, room, box, input, messages: [], ids: new Set(), readUpTo: room.last_read, head: h('header', { class: 'talk-head' }) };

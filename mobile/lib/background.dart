@@ -6,11 +6,13 @@ import 'package:workmanager/workmanager.dart';
 import 'api.dart';
 import 'autoupload.dart';
 import 'storage.dart';
+import 'background_notifications.dart';
 
 @pragma('vm:entry-point')
 void uploadDispatcher() {
   Workmanager().executeTask((task, data) async {
     WidgetsFlutterBinding.ensureInitialized();
+    if (task == BackgroundNotifications.task) return BackgroundNotifications.poll();
     final account = await Storage.load();
     if (account == null || !await AutoUpload.enabled()) return true;
     final api = CloudBoxApi(account.server, account.user, account.password);
@@ -26,11 +28,12 @@ void uploadDispatcher() {
 }
 
 class BackgroundUpload {
-  static const task = 'io.github.andrk774.cloudbox.photos';
+  static const task = 'ru.mangoecosystem.cloudbox.photos';
   static bool get supported => Platform.isAndroid || Platform.isIOS;
   static Future<void> initialize() async {
     if (!supported) return;
     await Workmanager().initialize(uploadDispatcher);
+    if (await BackgroundNotifications.enabled()) await BackgroundNotifications.schedule();
     if (await AutoUpload.enabled()) await schedule();
   }
 

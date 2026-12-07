@@ -56,16 +56,23 @@ func (s *Server) talkEvents(w http.ResponseWriter, r *http.Request) {
 
 	ping := time.NewTicker(25 * time.Second) // держим соединение живым через прокси
 	defer ping.Stop()
+	revalidate := time.NewTicker(5 * time.Second)
+	defer revalidate.Stop()
+	valid := func() bool { current, _ := s.sessionUser(r); return current != nil && current.ID == u.ID }
 	for {
 		select {
 		case <-r.Context().Done():
 			return
 		case b, open := <-sub.C:
-			if !open || !write(b) {
+			if !open || !valid() || !write(b) {
 				return
 			}
 		case <-ping.C:
 			if !write([]byte(": ping\n\n")) {
+				return
+			}
+		case <-revalidate.C:
+			if !valid() {
 				return
 			}
 		}

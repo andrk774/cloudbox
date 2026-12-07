@@ -6,6 +6,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -23,14 +24,24 @@ import (
 )
 
 type Manifest struct {
-	Format    int       `json:"format"`
-	CreatedAt time.Time `json:"created_at"`
-	Blobs     int       `json:"blobs"`
-	Bytes     int64     `json:"bytes"`
+	Format    int              `json:"format"`
+	CreatedAt time.Time        `json:"created_at"`
+	Blobs     int              `json:"blobs"`
+	Bytes     int64            `json:"bytes"`
+	Entries   map[string]Entry `json:"entries,omitempty"`
+}
+
+type Entry struct {
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
+}
+
+type queryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
 // blobKeys — все ключи версий файлов (миниатюры не сохраняем — они пересоздаются).
-func blobKeys(ctx context.Context, db *sql.DB) ([]string, error) {
+func blobKeys(ctx context.Context, db queryer) ([]string, error) {
 	rows, err := db.QueryContext(ctx, `SELECT DISTINCT blob_key FROM versions ORDER BY blob_key`)
 	if err != nil {
 		return nil, err
@@ -39,9 +50,13 @@ func blobKeys(ctx context.Context, db *sql.DB) ([]string, error) {
 	var out []string
 	for rows.Next() {
 		var k string
-		if rows.Scan(&k) == nil {
-			out = append(out, k)
+		if err := rows.Scan(&k); err != nil {
+			return nil, err
 		}
+		if !validKey(k) {
+			return nil, fmt.Errorf("недопустимый ключ блоба %q", k)
+		}
+		out = append(out, k)
 	}
 	return out, rows.Err()
 }
@@ -53,125 +68,166 @@ func Create(ctx context.Context, dbURL string, db *sql.DB, st storage.Storage, w
 		return nil, err
 	}
 	defer os.Remove(dump.Name())
+	defer dump.Close()
+	// pg_dump and the blob inventory must describe exactly the same DB snapshot.
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var snapshot string
+	if err := tx.QueryRowContext(ctx, `SELECT pg_export_snapshot()`).Scan(&snapshot); err != nil {
+		return nil, err
+	}
+	keys, err := blobKeys(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
 	cmd := exec.CommandContext(ctx, "pg_dump", "--no-owner", "--no-privileges",
-		"--exclude-table-data=thumbs", "--exclude-table-data=uploads", "--exclude-table-data=index_queue", dbURL)
+		"--snapshot="+snapshot, "--exclude-table-data=thumbs", "--exclude-table-data=uploads", "--exclude-table-data=index_queue", dbURL)
 	cmd.Stdout = dump
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		dump.Close()
 		return nil, fmt.Errorf("pg_dump: %v %s", err, stderr.String())
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 	if _, err := dump.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	keys, err := blobKeys(ctx, db)
+	info, err := dump.Stat()
 	if err != nil {
 		return nil, err
 	}
+	return writeArchive(ctx, st, w, dump, info.Size(), keys)
+}
 
+func writeArchive(ctx context.Context, st storage.Storage, w io.Writer, dump io.Reader, dumpSize int64, keys []string) (*Manifest, error) {
 	gz := gzip.NewWriter(w)
+	defer gz.Close()
 	tw := tar.NewWriter(gz)
-	m := &Manifest{Format: 1, CreatedAt: time.Now().UTC(), Blobs: len(keys)}
-
-	st0, _ := dump.Stat()
-	if err := tw.WriteHeader(&tar.Header{Name: "db.sql", Mode: 0o600, Size: st0.Size(), ModTime: m.CreatedAt}); err != nil {
+	defer tw.Close()
+	m := &Manifest{Format: 2, CreatedAt: time.Now().UTC(), Blobs: len(keys), Entries: make(map[string]Entry)}
+	add := func(name string, r io.Reader, size int64) error {
+		if _, exists := m.Entries[name]; exists {
+			return fmt.Errorf("повтор записи %q", name)
+		}
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: size, ModTime: m.CreatedAt}); err != nil {
+			return err
+		}
+		hash := sha256.New()
+		n, err := io.Copy(io.MultiWriter(tw, hash), contextReader{ctx, r})
+		if err != nil {
+			return err
+		}
+		if n != size {
+			return fmt.Errorf("неполная запись %s: %d из %d байт", name, n, size)
+		}
+		m.Entries[name] = Entry{Size: size, SHA256: fmt.Sprintf("%x", hash.Sum(nil))}
+		return nil
+	}
+	if err := add("db.sql", dump, dumpSize); err != nil {
 		return nil, err
 	}
-	if _, err := io.Copy(tw, dump); err != nil {
-		return nil, err
-	}
-	dump.Close()
 
 	for _, k := range keys {
+		if !validKey(k) {
+			return nil, fmt.Errorf("недопустимый ключ блоба %q", k)
+		}
 		b, err := st.Get(ctx, k)
-		if errors.Is(err, storage.ErrNotFound) {
-			log.Printf("backup: блоб %s отсутствует в хранилище — пропущен", k)
-			continue
+		if err != nil {
+			return nil, fmt.Errorf("блоб %s: %w", k, err)
+		}
+		size := b.Size()
+		err = add("blobs/"+k, b, size)
+		if cerr := b.Close(); err == nil {
+			err = cerr
 		}
 		if err != nil {
 			return nil, err
 		}
-		if err := tw.WriteHeader(&tar.Header{Name: "blobs/" + k, Mode: 0o600, Size: b.Size(), ModTime: m.CreatedAt}); err != nil {
-			b.Close()
-			return nil, err
-		}
-		n, err := io.Copy(tw, b)
-		b.Close()
-		if err != nil {
-			return nil, err
-		}
-		m.Bytes += n
+		m.Bytes += size
 	}
-	mb, _ := json.MarshalIndent(m, "", "  ")
+	mb, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return nil, err
+	}
 	if err := tw.WriteHeader(&tar.Header{Name: "manifest.json", Mode: 0o600, Size: int64(len(mb)), ModTime: m.CreatedAt}); err != nil {
 		return nil, err
 	}
-	tw.Write(mb)
+	if _, err := tw.Write(mb); err != nil {
+		return nil, err
+	}
 	if err := tw.Close(); err != nil {
 		return nil, err
 	}
 	return m, gz.Close()
 }
 
-// Restore разворачивает архив в ПУСТУЮ базу и текущее хранилище.
-// Блобы записываются через текущее хранилище — так можно сменить local на s3 или включить шифрование.
+// Restore validates the entire archive before writing blobs or importing SQL.
+// The target database must be empty and exclusively reserved for this restore.
 func Restore(ctx context.Context, dbURL string, db *sql.DB, st storage.Storage, r io.Reader, tmpDir string) (int, error) {
-	var exists sql.NullString
-	if err := db.QueryRowContext(ctx, `SELECT to_regclass('public.users')::text`).Scan(&exists); err != nil {
-		return 0, err
-	}
-	if exists.Valid {
-		return 0, errors.New("база данных не пустая — восстановление выполняется только в новую пустую базу")
-	}
-	gz, err := gzip.NewReader(r)
+	staged, err := stageArchive(ctx, r, tmpDir)
 	if err != nil {
 		return 0, err
 	}
-	tr := tar.NewReader(gz)
-	blobs, dbDone := 0, false
-	for {
-		h, err := tr.Next()
-		if err == io.EOF {
-			break
+	defer os.RemoveAll(staged.dir)
+	var exists bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema')`).Scan(&exists); err != nil {
+		return 0, err
+	}
+	if exists {
+		return 0, errors.New("база данных не пустая — восстановление выполняется только в новую пустую базу")
+	}
+	keys := make([]string, 0, staged.manifest.Blobs)
+	for name := range staged.entries {
+		if strings.HasPrefix(name, "blobs/") {
+			keys = append(keys, name)
+		}
+	}
+	sort.Strings(keys)
+	for i, name := range keys {
+		key := strings.TrimPrefix(name, "blobs/")
+		entry := staged.entries[name]
+		b, err := st.Get(ctx, key)
+		if err == nil {
+			hash := sha256.New()
+			n, err := io.Copy(hash, contextReader{ctx, b})
+			if cerr := b.Close(); err == nil {
+				err = cerr
+			}
+			if err != nil {
+				return i, err
+			}
+			if n != entry.Size || fmt.Sprintf("%x", hash.Sum(nil)) != entry.SHA256 {
+				return i, fmt.Errorf("блоб %s уже существует с другим содержимым", key)
+			}
+			continue
+		}
+		if !errors.Is(err, storage.ErrNotFound) {
+			return i, err
+		}
+		f, err := os.Open(staged.files[name])
+		if err != nil {
+			return i, err
+		}
+		err = st.Put(ctx, key, contextReader{ctx, f}, entry.Size)
+		if cerr := f.Close(); err == nil {
+			err = cerr
 		}
 		if err != nil {
-			return blobs, err
-		}
-		switch {
-		case h.Name == "db.sql":
-			f, err := os.CreateTemp(tmpDir, "restore-*.sql")
-			if err != nil {
-				return blobs, err
-			}
-			if _, err := io.Copy(f, tr); err != nil {
-				f.Close()
-				os.Remove(f.Name())
-				return blobs, err
-			}
-			f.Close()
-			cmd := exec.CommandContext(ctx, "psql", "-v", "ON_ERROR_STOP=1", "-q", "-f", f.Name(), dbURL)
-			out, err := cmd.CombinedOutput()
-			os.Remove(f.Name())
-			if err != nil {
-				return blobs, fmt.Errorf("psql: %v %s", err, out)
-			}
-			dbDone = true
-		case strings.HasPrefix(h.Name, "blobs/"):
-			key := strings.TrimPrefix(h.Name, "blobs/")
-			if key == "" || strings.ContainsAny(key, "/\\.") {
-				continue
-			}
-			if err := st.Put(ctx, key, tr, h.Size); err != nil {
-				return blobs, fmt.Errorf("блоб %s: %w", key, err)
-			}
-			blobs++
+			return i, fmt.Errorf("блоб %s: %w", key, err)
 		}
 	}
-	if !dbDone {
-		return blobs, errors.New("в архиве нет db.sql")
+	// SQL failures roll back the entire DB import. Already copied immutable blobs
+	// are retained and checked on retry; existing target data is never deleted.
+	cmd := exec.CommandContext(ctx, "psql", "-X", "--single-transaction", "-v", "ON_ERROR_STOP=1", "-q", "-f", staged.files["db.sql"], dbURL)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return len(keys), fmt.Errorf("psql: %v %s", err, out)
 	}
-	return blobs, nil
+	return len(keys), nil
 }
 
 // CopyBlobs переносит все блобы (версии и миниатюры) из src в dst. Уже существующие пропускаются.
@@ -180,28 +236,38 @@ func CopyBlobs(ctx context.Context, db *sql.DB, src, dst storage.Storage, progre
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	var keys []string
 	for rows.Next() {
 		var k string
-		if rows.Scan(&k) == nil {
-			keys = append(keys, k)
+		if err := rows.Scan(&k); err != nil {
+			return err
 		}
+		keys = append(keys, k)
 	}
-	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
 	for i, k := range keys {
 		if b, err := dst.Get(ctx, k); err == nil {
-			b.Close()
-		} else {
-			b, err := src.Get(ctx, k)
-			if errors.Is(err, storage.ErrNotFound) {
-				log.Printf("migrate: блоб %s не найден в исходном хранилище", k)
-				continue
-			}
-			if err != nil {
+			if err := b.Close(); err != nil {
 				return err
 			}
-			err = dst.Put(ctx, k, b, b.Size())
-			b.Close()
+		} else {
+			if !errors.Is(err, storage.ErrNotFound) {
+				return fmt.Errorf("целевой блоб %s: %w", k, err)
+			}
+			b, err := src.Get(ctx, k)
+			if err != nil {
+				return fmt.Errorf("исходный блоб %s: %w", k, err)
+			}
+			err = dst.Put(ctx, k, contextReader{ctx, b}, b.Size())
+			if cerr := b.Close(); err == nil {
+				err = cerr
+			}
 			if err != nil {
 				return fmt.Errorf("блоб %s: %w", k, err)
 			}
@@ -229,8 +295,11 @@ func Scheduled(ctx context.Context, dbURL string, db *sql.DB, st storage.Storage
 		name := filepath.Join(dir, "cloudbox-"+now.Format("2006-01-02")+".tar.gz")
 		if now.Hour() == hour {
 			if _, err := os.Stat(name); errors.Is(err, os.ErrNotExist) {
-				runOne(ctx, dbURL, db, st, name, tmpDir)
-				prune(dir, keep)
+				if err := runOne(ctx, dbURL, db, st, name, tmpDir); err != nil {
+					log.Println("backup: ошибка:", err)
+				} else {
+					prune(dir, keep)
+				}
 			}
 		}
 		select {
@@ -241,28 +310,14 @@ func Scheduled(ctx context.Context, dbURL string, db *sql.DB, st storage.Storage
 	}
 }
 
-func runOne(ctx context.Context, dbURL string, db *sql.DB, st storage.Storage, name, tmpDir string) {
-	tmp := name + ".part"
-	f, err := os.Create(tmp)
-	if err != nil {
-		log.Println("backup:", err)
-		return
-	}
+func runOne(ctx context.Context, dbURL string, db *sql.DB, st storage.Storage, name, tmpDir string) error {
 	start := time.Now()
-	m, err := Create(ctx, dbURL, db, st, f, tmpDir)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
+	m, err := CreateFile(ctx, dbURL, db, st, name, tmpDir)
 	if err != nil {
-		os.Remove(tmp)
-		log.Println("backup: ошибка:", err)
-		return
-	}
-	if err := os.Rename(tmp, name); err != nil {
-		log.Println("backup:", err)
-		return
+		return err
 	}
 	log.Printf("backup: %s — %d файлов, %d МБ, %s", name, m.Blobs, m.Bytes>>20, time.Since(start).Round(time.Second))
+	return nil
 }
 
 func prune(dir string, keep int) {

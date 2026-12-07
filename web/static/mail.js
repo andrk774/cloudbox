@@ -85,10 +85,10 @@ async function loadMessages(offset = 0) {
   catch (e) { report(e); Mail.list.replaceChildren(h('div', { class: 'empty' }, e.message)); return; }
   if (append) page.messages = [...Mail.page.messages, ...page.messages];
   Mail.page = page;
-  drawList();
+  drawMailList();
 }
 
-function drawList() {
+function drawMailList() {
   const p = Mail.page;
   const search = h('input', { type: 'search', placeholder: 'Поиск в папке…', value: Mail.q });
   search.addEventListener('keydown', e => { if (e.key === 'Enter') { Mail.q = search.value.trim(); loadMessages(); } });
@@ -115,7 +115,7 @@ async function openMessage(sum) {
   catch (e) { report(e); Mail.reader.replaceChildren(h('div', { class: 'empty' }, e.message)); return; }
   Mail.msg = m; Mail.remote = false;
   if (!sum.seen) { sum.seen = true; const f = Mail.folders.find(x => x.name === Mail.folder); if (f && f.unread) { f.unread--; drawFolders(); } }
-  drawList();
+  drawMailList();
   drawMessage();
 }
 
@@ -158,11 +158,11 @@ function drawMessage() {
       act('➡️', 'Переслать', () => composeDialog({ forward: m })),
       act(m.flagged ? '★' : '☆', m.flagged ? 'Снять отметку' : 'Важное', async () => {
         try { await api('POST', mailURL('flag', {}), { folder: Mail.folder, uids: [m.uid], flag: 'flagged', on: !m.flagged }); m.flagged = !m.flagged;
-          const s = Mail.page.messages.find(x => x.uid === m.uid); if (s) s.flagged = m.flagged; drawMessage(); drawList(); } catch (ex) { report(ex); }
+          const s = Mail.page.messages.find(x => x.uid === m.uid); if (s) s.flagged = m.flagged; drawMessage(); drawMailList(); } catch (ex) { report(ex); }
       }),
       act('✉️', 'Непрочитано', async () => {
         try { await api('POST', mailURL('flag', {}), { folder: Mail.folder, uids: [m.uid], flag: 'seen', on: false });
-          const s = Mail.page.messages.find(x => x.uid === m.uid); if (s) s.seen = false; if (f) f.unread++; drawFolders(); drawList(); toast('Отмечено непрочитанным'); } catch (ex) { report(ex); }
+          const s = Mail.page.messages.find(x => x.uid === m.uid); if (s) s.seen = false; if (f) f.unread++; drawFolders(); drawMailList(); toast('Отмечено непрочитанным'); } catch (ex) { report(ex); }
       }),
       moveSel,
       act('🗑️', f && f.special === 'trash' ? 'Удалить навсегда' : 'Удалить', async () => {
@@ -185,7 +185,7 @@ function afterRemoval() {
   Mail.page.messages = Mail.page.messages.filter(x => x.uid !== uid);
   Mail.page.total = Math.max(0, Mail.page.total - 1);
   Mail.msg = null;
-  drawList();
+  drawMailList();
   Mail.reader.replaceChildren(h('div', { class: 'empty' }, 'Выберите письмо'));
   Mail.root.classList.remove('has-msg');
   loadFolders();

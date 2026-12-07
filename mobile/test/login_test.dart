@@ -11,6 +11,8 @@ void main() {
       tried = '$s|$u|$p';
       throw ApiException(401, 'Неверное имя пользователя или пароль приложения');
     })));
+    // The public server is prefilled; clear it to exercise required validation.
+    await t.enterText(find.byKey(const Key('server')), '');
     await t.tap(find.byKey(const Key('login')));
     await t.pump();
     expect(find.text('Укажите адрес сервера'), findsOneWidget);

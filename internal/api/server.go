@@ -35,21 +35,25 @@ const (
 )
 
 type Server struct {
-	Cfg    config.Config
-	DB     *sql.DB
-	Auth   *auth.Service
-	Files  *files.Service
-	PIM    *pim.Service
-	DAV    http.Handler // /dav
-	PIMDAV http.Handler // /caldav, /carddav
-	WOPI   *wopi.Server
-	OIDC   *oidc.Provider
-	Web    fs.FS
-	Talk   *talk.Service
-	ICE    talk.ICEConfig
-	Mail   *mail.Service
+	Cfg       config.Config
+	DB        *sql.DB
+	Auth      *auth.Service
+	Files     *files.Service
+	PIM       *pim.Service
+	DAV       http.Handler // /dav
+	PIMDAV    http.Handler // /caldav, /carddav
+	WOPI      *wopi.Server
+	OIDC      *oidc.Provider
+	MangoOIDC *oidc.Provider
+	Web       fs.FS
+	Talk      *talk.Service
+	ICE       talk.ICEConfig
+	Mail      *mail.Service
+	Push      PushSender
+	connectionsHTTP *http.Client // injectable transport for isolated integration tests
 
-	lim netx.Limiter
+	lim           netx.Limiter
+	SharedLimiter *netx.RedisLimiter
 }
 
 type ctxKey struct{}
@@ -68,6 +72,16 @@ func tokenFrom(r *http.Request) string {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	h := mux.HandleFunc
+	h("POST /api/automation/submissions", s.formInbox)
+	h("POST /api/auth/mobile/exchange", s.exchangeMobileLogin)
+	h("GET /api/connections", s.need(s.connectionList))
+	h("POST /api/connections/{provider}/start", s.need(s.connectionStart))
+	h("GET /api/connections/{provider}/callback", s.need(s.connectionCallback))
+	h("DELETE /api/connections/{provider}", s.need(s.connectionDelete))
+	h("GET /api/connections/{provider}/events", s.need(s.connectionEvents))
+	h("GET /api/connections/{provider}/{kind}", s.need(s.connectionData))
+	h("GET /api/connections/{provider}/chats/{id}/messages", s.need(s.connectionMessages))
+	h("POST /api/connections/{provider}/chats/{id}/messages", s.need(s.connectionMessages))
 
 	// --- авторизация
 	h("GET /api/auth/status", s.authStatus)
@@ -81,6 +95,15 @@ func (s *Server) Handler() http.Handler {
 	h("POST /api/me/recovery", s.need(s.setRecovery))
 	h("GET /api/auth/oidc/start", s.oidcStart)
 	h("GET /api/auth/oidc/callback", s.oidcCallback)
+	h("GET /api/auth/oidc/mango/start", s.oidcStart)
+	h("GET /api/auth/oidc/mango/callback", s.oidcCallback)
+	h("POST /api/auth/oidc/backchannel-logout", s.oidcBackchannelLogout)
+	h("POST /api/auth/oidc/mango/backchannel-logout", s.oidcBackchannelLogout)
+	h("POST /api/auth/oidc/logout", s.oidcLogout)
+	h("GET /api/auth/identities", s.need(s.identityList))
+	h("POST /api/auth/oidc/link", s.need(s.identityLink))
+	h("POST /api/auth/oidc/mango/link", s.need(s.identityLink))
+	h("DELETE /api/auth/identities/{id}", s.need(s.identityUnlink))
 
 	// --- профиль и безопасность
 	h("GET /api/me", s.need(s.me))
@@ -96,7 +119,12 @@ func (s *Server) Handler() http.Handler {
 	h("POST /api/me/totp/enable", s.need(s.totpEnable))
 	h("POST /api/me/totp/disable", s.need(s.totpDisable))
 
-	// --- файлы
+	h("GET /api/ai/status",s.need(s.aiStatus))
+ h("GET /api/admin/ai",s.admin(s.aiSettings))
+ h("PUT /api/admin/ai",s.admin(s.aiSettings))
+ h("POST /api/admin/ai/test",s.admin(s.aiTest))
+ h("POST /api/files/{id}/ai/summary",s.need(s.aiSummary))
+ // --- файлы
 	h("GET /api/files", s.need(s.listFiles))
 	h("GET /api/files/{id}", s.need(s.getFile))
 	h("POST /api/files/folder", s.need(s.mkdir))
@@ -156,6 +184,10 @@ func (s *Server) Handler() http.Handler {
 	// --- журнал и уведомления
 	h("GET /api/activity", s.need(s.activity))
 	h("GET /api/notifications", s.need(s.listNotifications))
+	h("POST /api/push/fcm/device", s.need(s.fcmDevice))
+	h("DELETE /api/push/fcm/device", s.need(s.fcmDevice))
+	h("POST /api/push/fcm/test", s.need(s.fcmTest))
+	h("POST /api/push/fcm/receipt", s.need(s.fcmReceipt))
 	h("POST /api/notifications/read", s.need(s.readNotifications))
 	h("DELETE /api/notifications", s.need(s.clearNotifications))
 
@@ -409,7 +441,7 @@ func (s *Server) sameOrigin(r *http.Request, origin string) bool {
 // sessionUser: cookie сессии, Bearer-токен или Basic (пароль приложения — для клиента синхронизации).
 func (s *Server) sessionUser(r *http.Request) (*auth.User, string) {
 	tok := ""
-	if c, err := r.Cookie(sessionCookie); err == nil {
+	if c, err := r.Cookie(s.sessionCookieName()); err == nil {
 		tok = c.Value
 	}
 	hdr := r.Header.Get("Authorization")
@@ -505,6 +537,9 @@ func (s *Server) logAct(r *http.Request, owner int64, action string, n *files.No
 
 // allow — не более max попыток за окно window с одного IP для данного действия.
 func (s *Server) allow(r *http.Request, action string, max int, window time.Duration) bool {
+	if s.SharedLimiter != nil {
+		return s.SharedLimiter.Allow(r.Context(), action+"|"+clientIP(r), max, window)
+	}
 	return s.lim.Allow(action+"|"+clientIP(r), max, window)
 }
 

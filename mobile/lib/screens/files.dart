@@ -8,9 +8,13 @@ import 'package:path_provider/path_provider.dart';
 
 import '../api.dart';
 import '../offline.dart';
+import '../preview_download.dart';
 import '../storage.dart';
+import '../fcm_push.dart';
 import 'offline.dart';
 import 'settings.dart';
+import 'ai_summary.dart';
+import 'archives.dart';
 
 /// Содержимое папки (parent == null — корень).
 class FilesScreen extends StatefulWidget {
@@ -29,13 +33,17 @@ class _FilesScreenState extends State<FilesScreen> {
   String _query = '';
   List<Node>? _found;
   final Map<String, double> _uploads = {}; // имя → прогресс
+  String? _opening;
+  bool _aiAvailable=false;
 
   CloudBoxApi get api => widget.api;
 
   @override
   void initState() {
     super.initState();
+    if (widget.parent == null) FcmPush.resume().ignore();
     _load();
+    api.aiAvailable().then((value){if(mounted)setState(()=>_aiAvailable=value);});
   }
 
   Future<void> _load() async {
@@ -91,6 +99,7 @@ class _FilesScreenState extends State<FilesScreen> {
   }
 
   Future<void> _open(Node n) async {
+    if (_opening != null) return;
     if (n.e2e) {
       _toast('Зашифрованные (E2E) папки открываются в веб-версии CloudBox: расшифровка в приложении пока не поддерживается');
       return;
@@ -99,17 +108,29 @@ class _FilesScreenState extends State<FilesScreen> {
       Navigator.of(context).push(MaterialPageRoute(builder: (_) => FilesScreen(api: api, parent: n.id, title: n.name)));
       return;
     }
+    if (n.name.toLowerCase().endsWith('.zip')) {
+      await showArchiveCenter(context, api, download: n);
+      return;
+    }
     try {
+      setState(() => _opening = n.id);
       _toast('Скачиваю «${n.name}»…');
       final dir = await getTemporaryDirectory();
-      final f = File('${dir.path}/${n.id}-${n.name}');
-      final sink = f.openWrite();
-      await sink.addStream(await api.download(n.id));
-      await sink.close();
-      final r = await OpenFilex.open(f.path);
-      if (r.type != ResultType.done && mounted) _toast('Нет приложения, чтобы открыть этот файл');
-    } on ApiException catch (e) {
-      _toast(e.message);
+      final scope = OfflineStore.accountKey(api.base.toString(), api.user);
+      await openDownloadedPreview(node: n, bytes: await api.download(n.id),
+        directory: Directory('${dir.path}/previews/$scope'),
+        accountIsCurrent: () async {
+          final account = await Storage.load();
+          return mounted && account != null && account.user == api.user && CloudBoxApi.normalizeServer(account.server) == api.base;
+        },
+        open: (path) async {
+          final r = await OpenFilex.open(path);
+          if (r.type != ResultType.done) throw ApiException(0, 'Нет приложения, чтобы открыть этот файл');
+        });
+    } catch (e) {
+      if (mounted) _toast('Не удалось открыть файл: $e');
+    } finally {
+      if (mounted) setState(() => _opening = null);
     }
   }
 
@@ -158,6 +179,14 @@ class _FilesScreenState extends State<FilesScreen> {
       builder: (ctx) => SafeArea(
         child: Wrap(children: [
           ListTile(title: Text(n.name, style: const TextStyle(fontWeight: FontWeight.w600))),
+          if (!n.e2e) ListTile(leading: const Icon(Icons.download_outlined), title: Text(n.isDir?'Скачать проверенный ZIP':'Скачать с проверкой SHA-256'), onTap: () {
+            Navigator.pop(ctx); showArchiveCenter(context,api,download:n,zip:n.isDir);
+          }),
+          if (_aiAvailable && !n.isDir && !n.e2e) ListTile(
+            leading: const Icon(Icons.auto_awesome), title: const Text('Пересказать с ИИ'), onTap: () {
+              Navigator.pop(context);
+              Navigator.of(context).push(MaterialPageRoute(builder: (_) => AiSummaryScreen(api: api, node: n)));
+            }),
           if (!n.isDir && !n.e2e) ListTile(leading: const Icon(Icons.offline_pin), title: const Text('Сохранить без интернета'), onTap: () {
             Navigator.pop(ctx); _saveOffline(n);
           }),
@@ -240,6 +269,7 @@ class _FilesScreenState extends State<FilesScreen> {
       appBar: AppBar(
         title: Text(_found != null ? 'Поиск: $_query' : (widget.title ?? 'Все файлы')),
         actions: [
+          IconButton(icon: const Icon(Icons.folder_zip_outlined), tooltip: 'Архивы и операции', onPressed: () => showArchiveCenter(context,api)),
           IconButton(icon: const Icon(Icons.offline_pin), tooltip: 'Без интернета', onPressed: _offlineFiles),
           IconButton(icon: Icon(_found != null ? Icons.close : Icons.search), tooltip: 'Поиск',
               onPressed: _found != null
@@ -256,6 +286,7 @@ class _FilesScreenState extends State<FilesScreen> {
       floatingActionButton: canWrite && _found == null
           ? FloatingActionButton(
               key: const Key('add'),
+              tooltip: 'Добавить файл или папку',
               onPressed: () => showModalBottomSheet<void>(
                 context: context,
                 builder: (ctx) => SafeArea(
@@ -286,12 +317,12 @@ class _FilesScreenState extends State<FilesScreen> {
                     if (items.isEmpty) Padding(padding: const EdgeInsets.all(48), child: Text(_found != null ? 'Ничего не найдено' : 'Папка пуста', textAlign: TextAlign.center)),
                     for (final n in items)
                       ListTile(
-                        leading: _leading(n),
+                        leading: _opening == n.id ? const SizedBox(width: 40, height: 40, child: CircularProgressIndicator(semanticsLabel: 'Скачивание файла')) : _leading(n),
                         title: Text(n.name, maxLines: 1, overflow: TextOverflow.ellipsis),
                         subtitle: Text(n.e2e ? 'зашифрованная папка — откройте в веб-версии' : n.isDir ? 'папка' : '${formatSize(n.size)} · ${_date(n.updatedAt)}'),
-                        onTap: () => _open(n),
+                        onTap: _opening == null ? () => _open(n) : null,
                         onLongPress: () => _menu(n),
-                        trailing: IconButton(icon: const Icon(Icons.more_vert), onPressed: () => _menu(n)),
+                        trailing: IconButton(icon: const Icon(Icons.more_vert), tooltip: 'Действия с файлом', onPressed: () => _menu(n)),
                       ),
                   ]),
                 ),

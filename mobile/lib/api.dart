@@ -4,9 +4,11 @@
 // работает и при включённой двухфакторной аутентификации, отзывается на сайте в один клик.
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+import 'verified_download.dart';
 
 class ApiException implements Exception {
   final int status;
@@ -66,6 +68,21 @@ class Listing {
 const chunkSize = 8 << 20; // как в веб-интерфейсе и клиенте синхронизации
 
 class CloudBoxApi {
+  Future<bool> aiAvailable() async {try{return (await _json('GET','/api/ai/status'))['text']==true;}catch(_){return false;}}
+  Future<Map<String,dynamic>> aiSummary(String id) async {
+    final file=await _json('GET','/api/files/$id');
+    final random=Random.secure();
+    final requestId=List.generate(24,(_)=>random.nextInt(256).toRadixString(16).padLeft(2,'0')).join();
+    return Map<String,dynamic>.from(await _json('POST','/api/files/$id/ai/summary',body:{'version_id':file['version_id'],'request_id':requestId}));
+  }
+
+  Future<bool> registerFcm(String token, String binding) async {
+    final r=await _json('POST','/api/push/fcm/device',body:{'token':token,'binding':binding});
+    return r['sender_configured']==true;
+  }
+  Future<void> unregisterFcm(String token,String binding) async {await _json('DELETE','/api/push/fcm/device',body:{'token':token,'binding':binding});}
+  Future<void> testFcm(String token,String binding) async {await _json('POST','/api/push/fcm/test',body:{'token':token,'binding':binding});}
+  Future<void> receiptFcm(String token,String binding) async {await _json('POST','/api/push/fcm/receipt',body:{'token':token,'binding':binding});}
   final Uri base;
   final String user;
   final String _password;
@@ -89,7 +106,14 @@ class CloudBoxApi {
 
   bool get insecure => base.scheme == 'http';
 
-  Map<String, String> get authHeaders => {'Authorization': 'Basic ${base64.encode(utf8.encode('$user:$_password'))}'};
+  // Native Mango ID sessions and standalone application passwords share the
+  // same encrypted credential storage; only the authorization header differs.
+  Map<String, String> get authHeaders => {'Authorization': _password.startsWith('@bearer:')
+      ? 'Bearer ${_password.substring(8)}'
+      : 'Basic ${base64.encode(utf8.encode('$user:$_password'))}'};
+  Future<void> logoutSession() async {
+    if (_password.startsWith('@bearer:')) await _json('POST', '/api/auth/logout');
+  }
 
   Uri url(String path, [Map<String, String>? query]) =>
       base.replace(path: base.path + path, queryParameters: query == null || query.isEmpty ? null : query);
@@ -128,12 +152,19 @@ class CloudBoxApi {
           : resp.statusCode == 401
               ? 'Неверное имя пользователя или пароль приложения'
               : 'Ошибка сервера ${resp.statusCode}';
-      throw ApiException(resp.statusCode, msg);
+      final issues=data is Map && data['report'] is Map ? (data['report']['errors'] as List? ?? []) : const [];
+      final detail=issues.take(100).map((e)=>'${e['path']}: ${e['reason']}').join('\n');
+      throw ApiException(resp.statusCode, detail.isEmpty?msg:'$msg\n$detail');
     }
     return data;
   }
 
   // ---------- профиль ----------
+  Future<List<Map<String, dynamic>>> notifications() async {
+    final data = await _json('GET', '/api/notifications') as Map<String, dynamic>;
+    return (data['items'] as List? ?? []).cast<Map<String, dynamic>>();
+  }
+
   Future<User> me() async {
     final d = await _json('GET', '/api/me') as Map<String, dynamic>;
     final u = d['user'] as Map<String, dynamic>;
@@ -169,11 +200,25 @@ class CloudBoxApi {
   Uri thumbUrl(String id, int size) => url('/api/files/$id/thumb', {'s': '$size'});
 
   /// Скачивание потоком: chunks — части файла по мере поступления.
-  Future<Stream<List<int>>> download(String id) async {
-    final req = http.Request('GET', url('/api/files/$id/content'))..headers.addAll(authHeaders);
-    final resp = await _send(req);
-    if (resp.statusCode >= 400) _decode(await http.Response.fromStream(resp));
-    return resp.stream;
+  Future<Stream<List<int>>> download(String id,{Future<void>? abortTrigger,void Function(int,int)? onProgress}) async =>
+      (await _verifiedDownload('/api/files/$id/content',abortTrigger:abortTrigger,onProgress:onProgress)).bytes;
+
+  Future<VerifiedDownload> downloadZip(String id,{Future<void>? abortTrigger,void Function(int,int)? onProgress}) =>
+      _verifiedDownload('/api/files/$id/zip',archive:true,abortTrigger:abortTrigger,onProgress:onProgress);
+
+  Future<VerifiedDownload> _verifiedDownload(String path,{bool archive=false,Future<void>? abortTrigger,void Function(int,int)? onProgress}) async {
+    final timeoutAbort=Completer<void>();
+    final req=http.AbortableRequest('GET',url(path),abortTrigger:Future.any([timeoutAbort.future,?abortTrigger]))
+      ..followRedirects=false
+      ..headers.addAll(authHeaders);
+    final resp=await _http.send(req).timeout(Duration(minutes:archive?16:1),onTimeout:(){timeoutAbort.complete();throw ApiException(0,'Сервер не завершил подготовку файла');});
+    if(resp.statusCode>=400)_decode(await http.Response.fromStream(resp));
+    final checksum=resp.headers['x-checksum-sha256']??'';final size=resp.contentLength;
+    if(resp.statusCode!=200||size==null||size<0||!RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(checksum)||archive&&resp.headers['x-cloudbox-archive-complete']!='true'){
+      await resp.stream.listen((_){ }).cancel();
+      throw const IntegrityException('Сервер не подтвердил целостность файла. Обновите сервер CloudBox и повторите.');
+    }
+    return VerifiedDownload(verifiedBytes(resp.stream,size:size,sha256Hex:checksum,onProgress:onProgress),size);
   }
 
   /// Загрузка файла. read(offset, length) — чтение части (из файла на устройстве или из памяти).

@@ -1,6 +1,7 @@
 """Сквозной тест CloudBox: API, версии, корзина, квоты, ссылки, WebDAV."""
 # Запуск на ЧИСТОЙ базе: CB_URL=http://127.0.0.1:8080 python3 scripts/e2e.py
 # Сервер должен быть запущен с CB_MAX_VERSIONS=2 CB_DEFAULT_QUOTA_MB=50 CB_MAX_UPLOAD_MB=20
+# На тестовой базе заранее выполнить: ./cloudbox useradd -admin andrey secret123
 import base64, hashlib, http.cookiejar, json, os, sys, urllib.request, urllib.error, zipfile, io
 
 B = os.environ.get("CB_URL", "http://127.0.0.1:8080")
@@ -47,10 +48,13 @@ def up(c, parent, name, data, path=None, conflict=None):
 import urllib.parse
 
 a = Client()
-st, d = a.j("POST", "/api/auth/register", {"username": "andrey", "password": "secret123"})
-check(st == 200 and d["user"]["is_admin"], "первый пользователь — админ")
+st, d = a.j("POST", "/api/auth/login", {"username": "andrey", "password": "secret123"})
+admin_ready = st == 200 and isinstance(d, dict) and isinstance(d.get("user"), dict) and d["user"].get("is_admin")
+check(admin_ready, "вход администратора, созданного через CLI")
+if not admin_ready:
+    sys.exit("Подготовьте тестовую базу: ./cloudbox useradd -admin andrey secret123")
 st, d = Client().j("POST", "/api/auth/register", {"username": "bob", "password": "secret123"})
-check(st == 403, "повторная регистрация закрыта (403)")
+check(st == 403, "публичная регистрация закрыта (403)")
 st, d = Client().j("POST", "/api/auth/login", {"username": "andrey", "password": "wrong"})
 check(st == 401, "неверный пароль → 401")
 

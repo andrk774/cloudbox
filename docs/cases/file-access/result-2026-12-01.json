@@ -1,0 +1,197 @@
+{
+  "case": "CloudBox: grant read access, download, revoke",
+  "started_at_utc": "2026-12-01T12:17:59.391558+00:00",
+  "binary_sha256": "5451cc3d754ce804ac302ef434170d9c49cda91acfd52083a6e8af47c035a355",
+  "checks": [
+    {
+      "step": "login case_owner",
+      "passed": true,
+      "expected_status": 200,
+      "actual_status": 200
+    },
+    {
+      "step": "login case_reader",
+      "passed": true,
+      "expected_status": 200,
+      "actual_status": 200
+    },
+    {
+      "step": "login case_outsider",
+      "passed": true,
+      "expected_status": 200,
+      "actual_status": 200
+    },
+    {
+      "step": "owner uploads file",
+      "passed": true,
+      "expected_status": 201,
+      "actual_status": 201
+    },
+    {
+      "step": "anonymous cannot download",
+      "passed": true,
+      "expected_status": 401,
+      "actual_status": 401
+    },
+    {
+      "step": "reader cannot download before grant",
+      "passed": true,
+      "expected_status": 404,
+      "actual_status": 404
+    },
+    {
+      "step": "reader cannot view metadata before grant",
+      "passed": true,
+      "expected_status": 404,
+      "actual_status": 404
+    },
+    {
+      "step": "owner grants read-only access",
+      "passed": true,
+      "expected_status": 201,
+      "actual_status": 201
+    },
+    {
+      "step": "reader lists shared files",
+      "passed": true,
+      "expected_status": 200,
+      "actual_status": 200
+    },
+    {
+      "step": "file appears in shared-with-me",
+      "passed": true
+    },
+    {
+      "step": "reader downloads after grant",
+      "passed": true,
+      "expected_status": 200,
+      "actual_status": 200
+    },
+    {
+      "step": "download matches original bytes",
+      "passed": true
+    },
+    {
+      "step": "download has version ETag",
+      "passed": true
+    },
+    {
+      "step": "read-only recipient cannot overwrite",
+      "passed": true,
+      "expected_status": 403,
+      "actual_status": 403
+    },
+    {
+      "step": "recipient cannot elevate own rights",
+      "passed": true,
+      "expected_status": 403,
+      "actual_status": 403
+    },
+    {
+      "step": "unrelated user remains denied",
+      "passed": true,
+      "expected_status": 404,
+      "actual_status": 404
+    },
+    {
+      "step": "same session downloads after server restart",
+      "passed": true,
+      "expected_status": 200,
+      "actual_status": 200
+    },
+    {
+      "step": "bytes survive server restart",
+      "passed": true
+    },
+    {
+      "step": "owner revokes access",
+      "passed": true,
+      "expected_status": 200,
+      "actual_status": 200
+    },
+    {
+      "step": "same session is still authenticated",
+      "passed": true,
+      "expected_status": 200,
+      "actual_status": 200
+    },
+    {
+      "step": "old download URL denied after revoke",
+      "passed": true,
+      "expected_status": 404,
+      "actual_status": 404
+    },
+    {
+      "step": "old download URL denied after revoke: no file bytes",
+      "passed": true
+    },
+    {
+      "step": "metadata denied after revoke",
+      "passed": true,
+      "expected_status": 404,
+      "actual_status": 404
+    },
+    {
+      "step": "metadata denied after revoke: no file bytes",
+      "passed": true
+    },
+    {
+      "step": "range download denied after revoke",
+      "passed": true,
+      "expected_status": 404,
+      "actual_status": 404
+    },
+    {
+      "step": "range download denied after revoke: no file bytes",
+      "passed": true
+    },
+    {
+      "step": "conditional download denied after revoke",
+      "passed": true,
+      "expected_status": 404,
+      "actual_status": 404
+    },
+    {
+      "step": "conditional download denied after revoke: no file bytes",
+      "passed": true
+    },
+    {
+      "step": "explicit version denied after revoke",
+      "passed": true,
+      "expected_status": 404,
+      "actual_status": 404
+    },
+    {
+      "step": "explicit version denied after revoke: no file bytes",
+      "passed": true
+    },
+    {
+      "step": "shared list remains readable",
+      "passed": true,
+      "expected_status": 200,
+      "actual_status": 200
+    },
+    {
+      "step": "revoked file disappears from shared list",
+      "passed": true
+    },
+    {
+      "step": "owner retains download access",
+      "passed": true,
+      "expected_status": 200,
+      "actual_status": 200
+    },
+    {
+      "step": "owner file unchanged",
+      "passed": true
+    }
+  ],
+  "passed": true,
+  "cleanup": {
+    "temporary_files_removed": true,
+    "database_container_removed": true
+  },
+  "postgres_image_id": "sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73",
+  "content_sha256": "7c5a60f9469cd1b83577b4fba088e85352f20cf5b2757049c3c8c3d48fce803f",
+  "finished_at_utc": "2026-12-01T12:18:04.475110+00:00"
+}

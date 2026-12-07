@@ -527,13 +527,14 @@ func (s *Service) Open(ctx context.Context, uid int64, id, vid string) (storage.
 		return nil, n, ErrNotFound
 	}
 	var key string
-	err = s.DB.QueryRowContext(ctx, `SELECT blob_key FROM versions WHERE id=$1 AND node_id=$2`, vid, n.ID).Scan(&key)
+	err = s.DB.QueryRowContext(ctx, `SELECT blob_key,size,sha256,created_at FROM versions WHERE id=$1 AND node_id=$2`, vid, n.ID).Scan(&key, &n.Size, &n.SHA256, &n.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, n, ErrNotFound
 	}
 	if err != nil {
 		return nil, n, err
 	}
+	n.VersionID = &vid
 	b, err := s.St.Get(ctx, key)
 	if errors.Is(err, storage.ErrNotFound) {
 		return nil, n, ErrNotFound

@@ -60,6 +60,8 @@ func TestFlow(t *testing.T) {
 	defer srv.Close()
 
 	p := New(Config{Issuer: srv.URL, ClientID: "cloudbox", ClientSecret: "s", RedirectURL: "https://cloud/cb"})
+	// Only this in-package test replaces the outbound guard for a loopback fixture.
+	p.http = &http.Client{Timeout: time.Second * 5}
 	ctx := context.Background()
 	nonce = "n-123"
 	u, err := p.AuthURL(ctx, "st", nonce, "verifier-abc")
@@ -103,5 +105,18 @@ func TestFlow(t *testing.T) {
 	none := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","kid":"k1"}`)) + "." + parts[1] + "."
 	if _, err := p.Verify(ctx, none); err == nil {
 		t.Fatal("alg none accepted")
+	}
+	logout := map[string]any{"iss": srv.URL, "aud": "cloudbox", "sid": "session-42", "jti": "logout-1", "iat": time.Now().Unix(), "exp": time.Now().Add(time.Minute).Unix(), "events": map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}}}
+	if _, err := p.VerifyLogout(ctx, sign(logout)); err != nil {
+		t.Fatalf("valid logout: %v", err)
+	}
+	logout["nonce"] = "forbidden"
+	if _, err := p.VerifyLogout(ctx, sign(logout)); err == nil {
+		t.Fatal("logout nonce accepted")
+	}
+	delete(logout, "nonce")
+	delete(logout, "sid")
+	if _, err := p.VerifyLogout(ctx, sign(logout)); err == nil {
+		t.Fatal("logout without subject or sid accepted")
 	}
 }
