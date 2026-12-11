@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/andrk774/cloudbox/internal/antivirus"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -35,21 +36,21 @@ const (
 )
 
 type Server struct {
-	Cfg       config.Config
-	DB        *sql.DB
-	Auth      *auth.Service
-	Files     *files.Service
-	PIM       *pim.Service
-	DAV       http.Handler // /dav
-	PIMDAV    http.Handler // /caldav, /carddav
-	WOPI      *wopi.Server
-	OIDC      *oidc.Provider
-	MangoOIDC *oidc.Provider
-	Web       fs.FS
-	Talk      *talk.Service
-	ICE       talk.ICEConfig
-	Mail      *mail.Service
-	Push      PushSender
+	Cfg             config.Config
+	DB              *sql.DB
+	Auth            *auth.Service
+	Files           *files.Service
+	PIM             *pim.Service
+	DAV             http.Handler // /dav
+	PIMDAV          http.Handler // /caldav, /carddav
+	WOPI            *wopi.Server
+	OIDC            *oidc.Provider
+	MangoOIDC       *oidc.Provider
+	Web             fs.FS
+	Talk            *talk.Service
+	ICE             talk.ICEConfig
+	Mail            *mail.Service
+	Push            PushSender
 	connectionsHTTP *http.Client // injectable transport for isolated integration tests
 
 	lim           netx.Limiter
@@ -119,12 +120,12 @@ func (s *Server) Handler() http.Handler {
 	h("POST /api/me/totp/enable", s.need(s.totpEnable))
 	h("POST /api/me/totp/disable", s.need(s.totpDisable))
 
-	h("GET /api/ai/status",s.need(s.aiStatus))
- h("GET /api/admin/ai",s.admin(s.aiSettings))
- h("PUT /api/admin/ai",s.admin(s.aiSettings))
- h("POST /api/admin/ai/test",s.admin(s.aiTest))
- h("POST /api/files/{id}/ai/summary",s.need(s.aiSummary))
- // --- файлы
+	h("GET /api/ai/status", s.need(s.aiStatus))
+	h("GET /api/admin/ai", s.admin(s.aiSettings))
+	h("PUT /api/admin/ai", s.admin(s.aiSettings))
+	h("POST /api/admin/ai/test", s.admin(s.aiTest))
+	h("POST /api/files/{id}/ai/summary", s.need(s.aiSummary))
+	// --- файлы
 	h("GET /api/files", s.need(s.listFiles))
 	h("GET /api/files/{id}", s.need(s.getFile))
 	h("POST /api/files/folder", s.need(s.mkdir))
@@ -572,6 +573,13 @@ func okJSON(w http.ResponseWriter) { writeJSON(w, 200, map[string]bool{"ok": tru
 // fail переводит доменные ошибки в HTTP-коды.
 func fail(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, antivirus.ErrRejected):
+		writeErr(w, http.StatusUnprocessableEntity, antivirus.ErrRejected.Error())
+	case errors.Is(err, antivirus.ErrUnavailable):
+		w.Header().Set("Retry-After", "30")
+		writeErr(w, http.StatusServiceUnavailable, antivirus.ErrUnavailable.Error())
+	case errors.Is(err, antivirus.ErrTooLarge):
+		writeErr(w, http.StatusRequestEntityTooLarge, antivirus.ErrTooLarge.Error())
 	case errors.Is(err, files.ErrNotFound), errors.Is(err, auth.ErrNotFound), errors.Is(err, pim.ErrNotFound), errors.Is(err, talk.ErrNotFound),
 		errors.Is(err, mail.ErrNotFound), errors.Is(err, mail.ErrNoSuchMsg), errors.Is(err, mail.ErrNoAttachment):
 		writeErr(w, http.StatusNotFound, err.Error())

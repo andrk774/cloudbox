@@ -1,5 +1,11 @@
 name: CI
 
+# Only isolated development fixtures bypass the daemon; antivirus tests force
+# required mode. Production must never set this pair of values.
+env:
+  MANGO_ENV: TEST
+  MANGO_ANTIVIRUS_MODE: disabled
+
 on:
   workflow_dispatch:
   push:
