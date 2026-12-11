@@ -2,42 +2,19 @@ package api
 
 import (
 	"bytes"
-	"context"
-	"database/sql"
 	"encoding/json"
-	"github.com/andrk774/cloudbox/internal/db"
 	"github.com/andrk774/cloudbox/internal/files"
 	"github.com/andrk774/cloudbox/internal/storage"
 	"io"
 	"net/http/httptest"
-	"os"
 	"reflect"
 	"strings"
 	"testing"
 )
 
 func TestFormInboxIntegrityPermissionsReplay(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("isolated TEST_DATABASE_URL required")
-	}
-	// This destructive fixture is intentionally restricted to a named local test database.
-	if !strings.Contains(dsn, "127.0.0.1:") || !strings.Contains(dsn, "/mango_workflow_cloud_test?") {
-		t.Fatal("dedicated loopback database required")
-	}
-	raw, e := sql.Open("postgres", dsn)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer raw.Close()
-	if _, e = raw.Exec("DROP SCHEMA public CASCADE; CREATE SCHEMA public"); e != nil {
-		t.Fatal(e)
-	}
-	database, e := db.Open(context.Background(), dsn)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer database.Close()
+	database := isolatedAPIDatabase(t)
+	var e error
 	_, e = database.Exec("INSERT INTO users(id,username,password_hash) VALUES(1,'forms','disabled'),(2,'stranger','disabled')")
 	if e != nil {
 		t.Fatal(e)

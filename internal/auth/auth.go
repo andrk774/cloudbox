@@ -150,8 +150,12 @@ func (s *Service) ListUsers(ctx context.Context) ([]User, error) {
 func (s *Service) UpdateUser(ctx context.Context, uid int64, quota *int64, admin *bool) error {
 	if admin != nil {
 		var managed bool
-		if err := s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mango_role_managed WHERE user_id=$1::bigint::text)`, uid).Scan(&managed); err != nil { return err }
-		if managed { return errors.New("Права этого аккаунта управляются через Mango ID") }
+		if err := s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mango_role_managed WHERE user_id=$1::bigint::text)`, uid).Scan(&managed); err != nil {
+			return err
+		}
+		if managed {
+			return errors.New("Права этого аккаунта управляются через Mango ID")
+		}
 	}
 
 	if quota != nil {

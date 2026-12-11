@@ -68,6 +68,9 @@ class Listing {
 const chunkSize = 8 << 20; // как в веб-интерфейсе и клиенте синхронизации
 
 class CloudBoxApi {
+  Future<void> reportDiagnostic(Map<String, Object> event) async {
+    await _json('POST', '/api/diagnostics/events', body: event);
+  }
   Future<bool> aiAvailable() async {try{return (await _json('GET','/api/ai/status'))['text']==true;}catch(_){return false;}}
   Future<Map<String,dynamic>> aiSummary(String id) async {
     final file=await _json('GET','/api/files/$id');

@@ -10,6 +10,7 @@ import '../background_notifications.dart';
 import '../offline.dart';
 import '../archive_operations.dart';
 import '../fcm_push.dart';
+import '../diagnostics.dart';
 import 'fcm_settings.dart';
 import 'login.dart';
 
@@ -26,6 +27,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _auto = false;
   bool _notifications = false;
   bool _notificationBusy = false;
+  bool _diagnostics = false;
   String? _status;
 
   @override
@@ -34,6 +36,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     widget.api.me().then((u) => mounted ? setState(() => _me = u) : null).catchError((_) {});
     AutoUpload.enabled().then((v) => mounted ? setState(() => _auto = v) : null);
     BackgroundNotifications.enabled().then((v) => mounted ? setState(() => _notifications = v) : null);
+    Diagnostics.enabled().then((v) => mounted ? setState(() => _diagnostics = v) : null);
   }
 
   Future<void> _toggle(bool on) async {
@@ -82,6 +85,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _logout() async {
+    await Diagnostics.setEnabled(false);
     await FcmPush.disable();
     try { await widget.api.logoutSession().timeout(const Duration(seconds: 5)); } catch (_) { /* Local sign-out remains available offline. */ }
     try { await BackgroundNotifications.setEnabled(false); } catch (_) { /* Account removal also stops polling. */ }
@@ -120,6 +124,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
               subtitle: Text('Пароль и файлы передаются открытым текстом — используйте только в домашней сети')),
         const Divider(),
         const FcmSettings(),
+        if (Platform.isAndroid) SwitchListTile(
+          secondary: const Icon(Icons.bug_report_outlined),
+          title: const Text('Автоматические отчёты об ошибках'),
+          subtitle: const Text('Тип сбоя и место в коде помогают исправлять приложение. Содержимое файлов, пароли и тексты ошибок не передаются.'),
+          value: _diagnostics,
+          onChanged: (value) async {
+            await Diagnostics.setEnabled(value);
+            if (mounted) setState(() => _diagnostics = value);
+          },
+        ),
         if (BackgroundNotifications.supported) SwitchListTile(
           secondary: const Icon(Icons.notifications),
           title: const Text('Фоновые уведомления без Google'),

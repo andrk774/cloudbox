@@ -3,16 +3,13 @@ package api
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"github.com/andrk774/cloudbox/internal/auth"
-	"github.com/andrk774/cloudbox/internal/db"
 	"github.com/andrk774/cloudbox/internal/wopi"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,27 +17,8 @@ import (
 )
 
 func TestConnectionsOwnershipProofRevocation(t *testing.T) {
-	dsn := os.Getenv("CONNECTIONS_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("dedicated database required")
-	}
-	u, e := url.Parse(dsn)
-	if e != nil || u.Hostname() != "127.0.0.1" || u.Path != "/mango_audit_cloudbox" {
-		t.Fatal("must use disposable loopback database")
-	}
-	raw, e := sql.Open("postgres", dsn)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer raw.Close()
-	if _, e = raw.Exec(`DROP SCHEMA public CASCADE; CREATE SCHEMA public`); e != nil {
-		t.Fatal(e)
-	}
-	database, e := db.Open(context.Background(), dsn)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer database.Close()
+	database := isolatedAPIDatabase(t, "CONNECTIONS_TEST_DATABASE_URL")
+	var e error
 	if _, e = database.Exec(`INSERT INTO users(id,username,password_hash) VALUES(1,'alice','disabled'),(2,'bob','disabled')`); e != nil {
 		t.Fatal(e)
 	}

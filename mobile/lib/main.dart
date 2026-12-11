@@ -7,9 +7,11 @@ import 'background.dart';
 import 'screens/files.dart';
 import 'screens/login.dart';
 import 'storage.dart';
+import 'diagnostics.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  Diagnostics.install();
   // Failure of the scheduler must not prevent access to files and settings.
   try { await BackgroundUpload.initialize(); } catch (_) { /* Settings can retry. */ }
   runApp(const CloudBoxApp());

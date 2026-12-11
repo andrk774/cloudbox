@@ -81,6 +81,31 @@ func migrate(ctx context.Context, d *sql.DB) error {
 		if exists {
 			continue
 		}
+		// Production Docs used this exact Forms migration under number 016.
+		// Check the schema before recording its canonical repository name.
+		if n == "migrations/013_form_inbox.sql" {
+			var aliased bool
+			if err := d.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE name='migrations/016_form_inbox.sql')`).Scan(&aliased); err != nil {
+				return err
+			}
+			if aliased {
+				var valid bool
+				if err := d.QueryRowContext(ctx, `SELECT to_regclass('form_inbox') IS NOT NULL
+ AND (SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='form_inbox'
+ AND (column_name,udt_name,is_nullable) IN (('owner_id','int8','NO'),('submission_id','uuid','NO'),('payload_hash','text','NO'),('folder_id','uuid','YES'),('result','jsonb','YES'),('created_at','timestamptz','NO')))=6
+ AND EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('form_inbox') AND contype='p' AND pg_get_constraintdef(oid)='PRIMARY KEY (owner_id, submission_id)')
+ AND EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('form_inbox') AND contype='f' AND confrelid=to_regclass('users') AND pg_get_constraintdef(oid)='FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE')`).Scan(&valid); err != nil {
+					return err
+				}
+				if !valid {
+					return fmt.Errorf("legacy Forms migration has unexpected schema; reconcile it before continuing")
+				}
+				if _, err := d.ExecContext(ctx, `INSERT INTO schema_migrations(name) VALUES($1) ON CONFLICT DO NOTHING`, n); err != nil {
+					return err
+				}
+				continue
+			}
+		}
 		body, _ := migrations.ReadFile(n)
 		tx, err := d.BeginTx(ctx, nil)
 		if err != nil {

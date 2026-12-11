@@ -352,8 +352,11 @@ func newBlobKey() string { return strings.ReplaceAll(NewID(), "-", "") }
 
 // WriteOpts — условия перезаписи.
 type WriteOpts struct {
-	IfVersion string // перезаписать, только если текущая версия совпадает (редактор, защита от потери правок)
-	LockID    string // блокировка WOPI, которой владеет пишущий
+	IfVersion   string // перезаписать, только если текущая версия совпадает (редактор, защита от потери правок)
+	LockID      string // блокировка WOPI, которой владеет пишущий
+	CreateOnly  bool   // никогда не перезаписывать существующий узел при создании документа
+	OperationID string // optional durable callback identity; written atomically with WriteByID's version
+	ActorID     int64  // authenticated writer when uid is the owner of a shared parent; zero preserves owner-only callers
 }
 
 // Write создаёт файл или добавляет новую версию существующего.
@@ -365,6 +368,9 @@ func (s *Service) WriteOpt(ctx context.Context, uid int64, parent *string, name 
 	if err := ValidateName(name); err != nil {
 		return nil, err
 	}
+	if err := s.checkWriteActor(ctx, s.DB, uid, parent, o.ActorID); err != nil {
+		return nil, err
+	}
 	if err := s.checkDir(ctx, s.DB, uid, parent); err != nil {
 		return nil, err
 	}
@@ -374,6 +380,32 @@ func (s *Service) WriteOpt(ctx context.Context, uid int64, parent *string, name 
 	}
 	defer sp.close()
 	return s.writeSpooled(ctx, uid, parent, name, sp, o)
+}
+
+// checkWriteActor keeps storage ownership separate from authorization. A shared
+// writer must have access to this particular parent, not the owner's root. The
+// same check is repeated under transaction locks after reading the upload body.
+func (s *Service) checkWriteActor(ctx context.Context, q querier, owner int64, parent *string, actor int64) error {
+	if actor == 0 || actor == owner {
+		return nil
+	}
+	if actor < 0 || parent == nil {
+		return ErrForbidden
+	}
+	perm, n, err := s.access(ctx, q, actor, *parent)
+	if err != nil {
+		return err
+	}
+	if !perm.Write || perm.Owner != owner {
+		return ErrForbidden
+	}
+	if !n.IsDir {
+		return ErrNotDir
+	}
+	if n.E2E {
+		return ErrE2E
+	}
+	return nil
 }
 
 // WriteFile записывает уже готовый временный файл (файл не удаляется — это забота вызывающего).
@@ -409,7 +441,7 @@ func (s *Service) writeSpooled(ctx context.Context, uid int64, parent *string, n
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
 		node, err = s.commitWrite(ctx, uid, parent, name, key, sp, o)
-		if !errors.Is(err, ErrExists) { // ErrExists = гонка с параллельной загрузкой, пробуем как перезапись
+		if !errors.Is(err, ErrExists) || o.CreateOnly { // create-only conflicts must never become overwrite retries
 			break
 		}
 	}
@@ -427,6 +459,22 @@ func (s *Service) commitWrite(ctx context.Context, uid int64, parent *string, na
 		return nil, err
 	}
 	defer tx.Rollback()
+	if o.ActorID != 0 && o.ActorID != uid {
+		if parent == nil {
+			return nil, ErrForbidden
+		}
+		// Match WriteByID's lock order. Revocation, group-membership changes,
+		// moving/trashing ancestors and E2EE changes cannot race this commit.
+		if _, err := tx.ExecContext(ctx, `LOCK TABLE user_shares, group_members IN SHARE MODE`); err != nil {
+			return nil, err
+		}
+		if err := lockAncestors(ctx, tx, *parent); err != nil {
+			return nil, err
+		}
+		if err := s.checkWriteActor(ctx, tx, uid, parent, o.ActorID); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.checkDir(ctx, tx, uid, parent); err != nil {
 		return nil, err
 	}
@@ -435,8 +483,14 @@ func (s *Service) commitWrite(ctx context.Context, uid int64, parent *string, na
 	var nodeID string
 	switch {
 	case err == nil:
+		if o.CreateOnly {
+			return nil, ErrExists
+		}
 		if existing.IsDir {
 			return nil, ErrIsDir
+		}
+		if o.ActorID != 0 && o.ActorID != uid && existing.E2E {
+			return nil, ErrE2E
 		}
 		if o.IfVersion != "" && (existing.VersionID == nil || *existing.VersionID != o.IfVersion) {
 			return nil, ErrConflict
@@ -1043,7 +1097,7 @@ func (s *Service) Versions(ctx context.Context, uid int64, id string) ([]Version
 
 // RestoreVersion делает старую версию текущей (создаётся новая версия с тем же содержимым).
 func (s *Service) RestoreVersion(ctx context.Context, uid int64, id, vid string) (*Node, error) {
-	if !ValidID(vid) {
+	if !ValidID(vid) || !ValidID(id) {
 		return nil, ErrNotFound
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)
@@ -1051,6 +1105,13 @@ func (s *Service) RestoreVersion(ctx context.Context, uid int64, id, vid string)
 		return nil, err
 	}
 	defer tx.Rollback()
+	lock, err := lockStateForUpdate(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if lock != "" {
+		return nil, ErrLocked
+	}
 	n, err := s.get(ctx, tx, uid, id)
 	if err != nil {
 		return nil, err

@@ -31,8 +31,10 @@ import (
 	"github.com/andrk774/cloudbox/internal/config"
 	"github.com/andrk774/cloudbox/internal/dav"
 	"github.com/andrk774/cloudbox/internal/db"
+	"github.com/andrk774/cloudbox/internal/errorreport"
 	"github.com/andrk774/cloudbox/internal/files"
 	"github.com/andrk774/cloudbox/internal/mail"
+	"github.com/andrk774/cloudbox/internal/mangodocs"
 	"github.com/andrk774/cloudbox/internal/netx"
 	"github.com/andrk774/cloudbox/internal/oidc"
 	"github.com/andrk774/cloudbox/internal/pim"
@@ -49,6 +51,9 @@ func main() {
 		log.Fatal(err)
 	}
 	setupLogging(cfg.LogFormat)
+	reporter := errorreport.NewFromEnv("cloudbox")
+	defer reporter.Close()
+	slog.SetDefault(slog.New(errorreport.Handler{Next: slog.Default().Handler(), Reporter: reporter}))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -59,6 +64,12 @@ func main() {
 	}
 
 	// restore работает с пустой базой — до миграций
+	if len(os.Args) > 1 && os.Args[1] == "audit-uploads" {
+		if err := cmdAuditUploads(ctx, cfg, os.Args[2:]); err != nil {
+			fatal(err)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "restore" {
 		if err := cmdRestore(ctx, cfg, os.Args[2:]); err != nil {
 			fatal(err)
@@ -102,7 +113,8 @@ func main() {
 		MaxUpload: cfg.MaxUploadMB << 20, Loc: loc}
 	pimSvc := &pim.Service{DB: database, Loc: loc}
 	srv := &api.Server{
-		Cfg: cfg, DB: database, Auth: authSvc, Files: fileSvc, PIM: pimSvc, Web: web.FS(),
+		Errors: reporter,
+		Cfg:    cfg, DB: database, Auth: authSvc, Files: fileSvc, PIM: pimSvc, Web: web.FS(),
 		Talk:   talkService(database, cfg),
 		Mail:   mailService(database, cfg),
 		ICE:    talk.ICEConfig{STUN: talk.SplitList(cfg.STUNURLs), TURN: talk.SplitList(cfg.TURNURLs), Secret: cfg.TURNSecret},
@@ -110,6 +122,25 @@ func main() {
 		PIMDAV: &pim.Handler{Auth: authSvc, Svc: pimSvc},
 		WOPI: &wopi.Server{Files: fileSvc, Cfg: wopi.Config{EditorURL: cfg.WOPIEditorURL, DiscoveryURL: cfg.WOPIDiscoveryURL,
 			HostURL: cfg.WOPIHostURL, Secret: cfg.Secret}},
+	}
+	if engineURL := os.Getenv("CB_DOCS_ENGINE_URL"); engineURL != "" {
+		publicURL := strings.TrimRight(cfg.PublicURL, "/")
+		enginePublicURL := strings.TrimRight(os.Getenv("CB_DOCS_ENGINE_PUBLIC_URL"), "/")
+		if e := mangodocs.ValidateOrigins(publicURL, enginePublicURL); e != nil {
+			fatal(e)
+		}
+		callbackBase := strings.TrimRight(os.Getenv("CB_DOCS_CALLBACK_BASE"), "/")
+		if callbackBase == "" {
+			fatal(errors.New("CB_DOCS_CALLBACK_BASE is required"))
+		}
+		engine, e := mangodocs.NewOnlyOffice(mangodocs.EngineConfig{InternalURL: engineURL, CallbackBaseURL: callbackBase, Secret: os.Getenv("CB_DOCS_JWT_SECRET"), MaxFileBytes: mangodocs.MaxDocumentBytes})
+		if e != nil {
+			fatal(e)
+		}
+		srv.Docs = &mangodocs.Service{DB: database, Storage: fileSvc, Engine: engine, Identity: srv.DocsIdentity,
+			SessionValid: srv.DocsSessionValid, InternalURL: engineURL, CallbackBaseURL: callbackBase,
+			PublicURL: publicURL, EnginePublicURL: enginePublicURL}
+		go srv.Docs.Run(ctx)
 	}
 	if key := os.Getenv("CB_FCM_CREDENTIALS_FILE"); key != "" {
 		sender, err := push.New(ctx, key)

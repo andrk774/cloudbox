@@ -299,7 +299,7 @@ function renderApp() {
   els.tags = h('div', { class: 'nav-tags' });
   els.nav = h('nav', { class: 'nav' }, NAV.map(n => navItem(...n)), state.me.is_admin ? navItem('admin', '🛠️', 'Администрирование') : null);
   els.crumbs = h('div', { class: 'crumbs' });
-  els.search = h('input', { type: 'search', class: 'search', placeholder: 'Поиск по имени и содержимому…' });
+  els.search = h('input', { type: 'search', class: 'search', placeholder: 'Найти файл или текст в документе…', 'aria-label': 'Поиск файлов' });
   els.search.addEventListener('keydown', e => {
     if (e.key === 'Enter') location.hash = els.search.value.trim() ? '#/search/' + encodeURIComponent(els.search.value.trim()) : '#/files';
   });
@@ -317,13 +317,13 @@ function renderApp() {
   els.content = h('div', { class: 'content' });
   els.app = h('div', { class: 'app' },
     h('aside', { class: 'sidebar' },
-      h('div', { class: 'logo' }, h('div', { class: 'logo-mark' }, '☁'), 'CloudBox'),
+      h('a', { class: 'logo', href: '#/files', 'aria-label': 'CloudBox — все файлы' }, h('div', { class: 'logo-mark' }, '☁'), 'CloudBox'),
       els.nav, els.tags, h('div', { class: 'spacer' }), els.quota,
       h('div', { class: 'userbox' }, h('span', null, '👤 ', state.me.username),
         h('button', { class: 'icon-btn', title: 'Выйти', onclick: logout }, '⎋'))),
     h('main', { class: 'main' },
       h('div', { class: 'topbar' },
-        h('button', { class: 'icon-btn menu-toggle', onclick: () => els.app.classList.toggle('menu-open') }, '☰'),
+        h('button', { class: 'icon-btn menu-toggle', 'aria-label': 'Открыть меню', onclick: () => els.app.classList.toggle('menu-open') }, '☰'),
         els.crumbs, els.search, els.actions, els.bell),
       els.content));
   $('#root').replaceChildren(els.app);
@@ -376,6 +376,7 @@ function route() {
   const parts = hpath.split('/');
   const view = parts[0] || 'files';
   state.view = view; state.selected.clear();
+  window.CloudWorkspace?.reset();
   const navKey = view === 'tag' ? 'tag-' + parts[1] : view === 'talk-external' ? 'talk' : view;
   for (const a of document.querySelectorAll('.nav a, .nav-tags a')) a.classList.toggle('active', a.dataset.view === navKey);
   els.actions.classList.toggle('hidden', view !== 'files' || !state.canWrite && !!parts[1]);
@@ -499,6 +500,11 @@ function sortedItems() {
 let lastListOpts = {};
 function drawList(opts = lastListOpts) {
   lastListOpts = opts;
+  if (window.CloudWorkspace) return CloudWorkspace.draw(opts);
+  drawBaseList(opts);
+}
+function drawBaseList(opts = lastListOpts) {
+  lastListOpts = opts;
   const items = opts.noSort ? state.items : sortedItems();
   const kids = [];
   if (opts.banner) kids.push(h('div', { class: 'banner' }, '👥 ', opts.banner));
@@ -545,14 +551,14 @@ function fileRow(n, opts, list) {
   if (opts.showPath && n.path) sub.push(n.path);
   if (n.owner) sub.push('владелец: ' + n.owner + (n.can_write ? ' · можно изменять' : ' · только просмотр'));
   if (n.snippet) sub.push(n.snippet);
-  const name = h('div', { class: 'fname', onclick: e => { e.stopPropagation(); openNode(n, list); } },
+  const name = h('button', { type: 'button', class: 'fname', onclick: e => { e.stopPropagation(); window.CloudWorkspace && !n.is_dir ? CloudWorkspace.open(n) : openNode(n, list); } },
     thumbIcon(n),
     h('div', { style: 'min-width:0' },
       h('div', { class: 'nm', title: n.name }, n.name,
         n.shared ? h('span', { class: 'mini', title: 'Есть общий доступ' }, ' 👥') : null,
         (n.tags || []).map(t => h('span', { class: 'tag', style: `background:${t.color}` }, t.name))),
       sub.map(s => h('div', { class: 'sub' + (n.snippet && s === n.snippet ? ' snippet' : '') }, s))));
-  const box = h('input', { type: 'checkbox', checked: state.selected.has(n.id),
+  const box = h('input', { type: 'checkbox', 'aria-label': 'Выбрать ' + n.name, checked: state.selected.has(n.id),
     onclick: e => e.stopPropagation(),
     onchange: e => { e.target.checked ? state.selected.add(n.id) : state.selected.delete(n.id); drawList(); } });
   const star = h('button', { class: 'icon-btn star' + (n.favorite ? ' on' : ''), title: n.favorite ? 'Убрать из избранного' : 'В избранное',
@@ -822,6 +828,7 @@ function qrDialog(text) {
 
 // ---------- панель свойств ----------
 async function detailsPanel(n, tab = 'info') {
+  if (window.CloudWorkspace) return CloudWorkspace.open(n, tab);
   const aiReady=await api('GET','/api/ai/status').then(x=>x.text).catch(()=>false);
   const tabs = [...(!n.is_dir&&!n.e2e&&aiReady?[['ai','ИИ-пересказ']]:[]), ['info', 'Сведения'], ['tags', 'Теги'], ['comments', 'Комментарии'], ...(n.is_dir ? [] : [['versions', 'Версии']]), ['activity', 'Журнал']];
   const nav = h('div', { class: 'tabs' });
@@ -1034,7 +1041,7 @@ function preview(n, list) {
 }
 
 // ---------- загрузка файлов (с докачкой больших) ----------
-const uploads = { queue: [], active: 0, panel: null, list: null, total: 0, done: 0 };
+const uploads = { queue: [], active: 0, panel: null, list: null, total: 0, done: 0, failed: 0 };
 
 function uploadFiles(entries, parent = state.parent) {
   if (!entries.length) return;
@@ -1043,7 +1050,10 @@ function uploadFiles(entries, parent = state.parent) {
     uploads.list = h('div', { class: 'items' });
     uploads.title = h('span');
     uploads.panel = h('div', { class: 'uploads' }, h('header', null, uploads.title,
-      h('button', { class: 'icon-btn', onclick: () => { uploads.panel.remove(); uploads.panel = null; uploads.total = uploads.done = 0; } }, '×')), uploads.list);
+      h('button', { class: 'icon-btn', 'aria-label': 'Свернуть или закрыть загрузки', onclick: () => {
+        if (uploads.active || uploads.queue.length) { uploads.panel.classList.toggle('minimized'); return; }
+        uploads.panel.remove(); uploads.panel = null; uploads.total = uploads.done = uploads.failed = 0;
+      } }, '×')), uploads.list);
     document.body.append(uploads.panel);
   }
   const max = state.usage ? state.usage.max_upload_bytes : 0;
@@ -1053,7 +1063,7 @@ function uploadFiles(entries, parent = state.parent) {
     const row = h('div', { class: 'up-item' }, h('div', { class: 'nm' }, h('span', null, (e.path ? e.path + '/' : '') + e.file.name), pct), h('div', { class: 'bar' }, bar));
     uploads.list.prepend(row);
     uploads.total++;
-    if (max && e.file.size > max) { row.classList.add('fail'); pct.textContent = 'слишком большой'; uploads.done++; continue; }
+    if (max && e.file.size > max) { row.classList.add('fail'); pct.textContent = 'слишком большой'; uploads.done++; uploads.failed++; continue; }
     uploads.queue.push({ ...e, parent, bar, pct, row });
   }
   updateUploadTitle();
@@ -1061,7 +1071,9 @@ function uploadFiles(entries, parent = state.parent) {
 }
 
 function updateUploadTitle() {
-  if (uploads.title) uploads.title.textContent = uploads.done < uploads.total ? `Загрузка: ${uploads.done} из ${uploads.total}` : `Загружено: ${uploads.total}`;
+  if (uploads.title) uploads.title.textContent = uploads.done < uploads.total
+    ? `Обработано: ${uploads.done} из ${uploads.total}${uploads.failed ? ' · ошибок: ' + uploads.failed : ''}`
+    : `Загружено: ${uploads.total - uploads.failed}${uploads.failed ? ' · ошибок: ' + uploads.failed : ''}`;
 }
 
 function pumpUploads() {
@@ -1075,7 +1087,7 @@ function pumpUploads() {
         refreshUsage(); if (state.view === 'files') route();
         const p = uploads.panel;
         if (p && !p.querySelector('.up-item.fail')) setTimeout(() => {
-          if (uploads.panel === p && !uploads.active && !uploads.queue.length) { p.remove(); uploads.panel = null; uploads.total = uploads.done = 0; }
+          if (uploads.panel === p && !uploads.active && !uploads.queue.length) { p.remove(); uploads.panel = null; uploads.total = uploads.done = uploads.failed = 0; }
         }, 4000);
       }
       pumpUploads();
@@ -1088,6 +1100,7 @@ function setProgress(job, done, total) {
   job.bar.style.width = p + '%'; job.pct.textContent = p + '%';
 }
 function finishJob(job, ok, msg) {
+  if (!ok) uploads.failed++;
   job.row.classList.add(ok ? 'done' : 'fail'); job.bar.style.width = '100%'; job.pct.textContent = ok ? '✓' : msg;
 }
 

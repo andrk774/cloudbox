@@ -3,12 +3,9 @@ package api
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"github.com/andrk774/cloudbox/internal/auth"
-	"github.com/andrk774/cloudbox/internal/db"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 )
@@ -24,24 +21,9 @@ func (p *recordingPush) Send(_ context.Context, token, _ string, _ int64, _ bool
 	return nil
 }
 func TestFCMDeviceOwnershipAndQueue(t *testing.T) {
-	url := os.Getenv("TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("isolated TEST_DATABASE_URL required")
-	}
+	database := isolatedAPIDatabase(t)
 	ctx := context.Background()
-	raw, err := sql.Open("postgres", url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer raw.Close()
-	if _, err = raw.ExecContext(ctx, `DROP SCHEMA public CASCADE; CREATE SCHEMA public`); err != nil {
-		t.Fatal(err)
-	}
-	database, err := db.OpenWithMigrations(ctx, url, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	var err error
 	_, err = database.Exec(`INSERT INTO users(id,username,password_hash) VALUES(1,'alice','disabled'),(2,'bob','disabled')`)
 	if err != nil {
 		t.Fatal(err)

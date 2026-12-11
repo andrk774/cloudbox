@@ -3,38 +3,19 @@ package api
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"github.com/andrk774/cloudbox/internal/ai"
 	"github.com/andrk774/cloudbox/internal/auth"
-	"github.com/andrk774/cloudbox/internal/db"
 	"github.com/andrk774/cloudbox/internal/files"
 	"github.com/andrk774/cloudbox/internal/storage"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 )
 
 func TestAISummaryAccessVersionReplay(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("isolated TEST_DATABASE_URL required")
-	}
-	raw, e := sql.Open("postgres", dsn)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer raw.Close()
-	if _, e = raw.Exec("DROP SCHEMA public CASCADE; CREATE SCHEMA public"); e != nil {
-		t.Fatal(e)
-	}
-	database, e := db.Open(context.Background(), dsn)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer database.Close()
+	database := isolatedAPIDatabase(t)
 	exec := func(q string, args ...any) {
 		t.Helper()
 		if _, e := database.Exec(q, args...); e != nil {
