@@ -35,4 +35,6 @@ $infrastructureRoot = Read-Host 'Путь к репозиторию mango-infras
 python (Join-Path $infrastructureRoot 'ops/test_form_workflow.py')
 ```
 
-Локальные интеграционные изменения ещё не опубликованы на рабочем сервере.
+11 декабря 2026 приёмник включён на рабочем сервере. Контрольная заявка,
+передача в Messenger и повтор без дубликатов проверены.
+[Отчёт и особенности миграции установленной сборки](reports/docs-forms-production-2026-12-11.md).
