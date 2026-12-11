@@ -143,12 +143,22 @@ const args = [
   '--no-first-run', '--no-default-browser-check', '--window-size=1280,800',
   ...(process.platform === 'linux' ? ['--no-sandbox'] : []), 'about:blank',
 ];
-const chrome = spawn(findChrome(), args, { stdio: 'ignore' });
+const chrome = spawn(findChrome(), args, { stdio: ['ignore', 'ignore', 'pipe'] });
+let startupLog = '', startupError;
+chrome.stderr.on('data', chunk => { startupLog = (startupLog + chunk).slice(-8192); });
+chrome.on('error', error => { startupError = error; });
 let wsUrl;
-for (let i = 0; i < 50 && !wsUrl; i++) {
-  try { wsUrl = (await (await fetch(`http://127.0.0.1:${PORT}/json/version`)).json()).webSocketDebuggerUrl; } catch (_) { await sleep(200); }
+const startupDeadline = Date.now() + 30000;
+while (!wsUrl && Date.now() < startupDeadline && !startupError && chrome.exitCode === null) {
+  try { wsUrl = (await (await fetch(`http://127.0.0.1:${PORT}/json/version`, {signal: AbortSignal.timeout(1500)})).json()).webSocketDebuggerUrl; } catch (_) { await sleep(200); }
 }
-if (!wsUrl) { console.log('FAIL Chrome не запустился'); process.exit(1); }
+if (!wsUrl) {
+  console.error('FAIL Chrome не запустился', startupError?.message || `exit=${chrome.exitCode}`);
+  console.error(startupLog);
+  chrome.kill();
+  rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  process.exit(1);
+}
 const cdp = new CDP(wsUrl);
 await cdp.ready;
 
