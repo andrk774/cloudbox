@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/andrk774/cloudbox/internal/antivirus"
 	"github.com/andrk774/cloudbox/internal/media"
 	"github.com/andrk774/cloudbox/internal/storage"
 	"github.com/lib/pq"
@@ -275,7 +276,7 @@ type spooled struct {
 	taken *time.Time
 }
 
-func (s *Service) spool(r io.Reader, name string) (*spooled, error) {
+func (s *Service) spool(ctx context.Context, r io.Reader, name string) (*spooled, error) {
 	f, err := os.CreateTemp(s.TmpDir, "cloudbox-*")
 	if err != nil {
 		return nil, err
@@ -289,6 +290,9 @@ func (s *Service) spool(r io.Reader, name string) (*spooled, error) {
 	if err == nil && n > limit {
 		err = ErrTooLarge
 	}
+	if err == nil {
+		err = antivirus.Check(ctx, f, n)
+	}
 	if err != nil {
 		f.Close()
 		os.Remove(f.Name())
@@ -298,7 +302,7 @@ func (s *Service) spool(r io.Reader, name string) (*spooled, error) {
 }
 
 // spoolFile — содержимое уже лежит во временном файле (WebDAV, докачка): считаем только хеш, без второй копии.
-func (s *Service) spoolFile(f *os.File, name string) (*spooled, error) {
+func (s *Service) spoolFile(ctx context.Context, f *os.File, name string) (*spooled, error) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
@@ -309,6 +313,9 @@ func (s *Service) spoolFile(f *os.File, name string) (*spooled, error) {
 	}
 	if s.MaxUpload > 0 && n > s.MaxUpload {
 		return nil, ErrTooLarge
+	}
+	if err := antivirus.Check(ctx, f, n); err != nil {
+		return nil, err
 	}
 	return s.finishSpool(f, n, hex.EncodeToString(h.Sum(nil)), name, false), nil
 }
@@ -361,7 +368,7 @@ func (s *Service) WriteOpt(ctx context.Context, uid int64, parent *string, name 
 	if err := s.checkDir(ctx, s.DB, uid, parent); err != nil {
 		return nil, err
 	}
-	sp, err := s.spool(r, name)
+	sp, err := s.spool(ctx, r, name)
 	if err != nil {
 		return nil, err
 	}
@@ -377,7 +384,7 @@ func (s *Service) WriteFile(ctx context.Context, uid int64, parent *string, name
 	if err := s.checkDir(ctx, s.DB, uid, parent); err != nil {
 		return nil, err
 	}
-	sp, err := s.spoolFile(f, name)
+	sp, err := s.spoolFile(ctx, f, name)
 	if err != nil {
 		return nil, err
 	}

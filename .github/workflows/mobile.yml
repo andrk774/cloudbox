@@ -1,5 +1,9 @@
 name: Mobile
 
+env:
+  MANGO_ENV: TEST
+  MANGO_ANTIVIRUS_MODE: disabled
+
 on:
   workflow_dispatch:
   push:
