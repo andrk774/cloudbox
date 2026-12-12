@@ -94,8 +94,10 @@ window.CloudReportForm = (() => {
     const tables=field(objects,'tableTitles','Подписи таблиц — по одной на строке, в порядке документа',{multiline:true,maxlength:100000});
     const figures=field(objects,'figureTitles','Подписи рисунков — по одной на строке, в порядке документа',{multiline:true,maxlength:100000});
     const headerRows=field(objects,'headerRows','Повторять первые строки заголовка таблиц',{type:'number',min:0,max:10,value:1});
+    const tableBreaks=field(objects,'tableBreaks','Переносы таблиц — после строк',{multiline:true,maxlength:100000});
+    objects.append(h('p',{class:'hint'},'Необязательно. По одной строке для каждой подписанной таблицы: номера строк через запятую, например 12, 24. Для таблицы без переноса укажите «-». Считайте строки исходной таблицы с 1, включая заголовок. Каждая часть начнётся с новой страницы с подписью продолжения и повтором заголовка. Разрыв внутри объединённой ячейки не допускается. Проверьте, помещается ли каждая часть на страницу.'));
     const formulas=h('input',{type:'checkbox'});objects.append(h('label',null,formulas,'Нумеровать отдельные формулы Word (OMML)'));
-    objects.append(h('p',{class:'hint'},'Подписи вводите без номера. Если заполняете список, укажите подпись для каждого объекта этого вида и удалите прежние подписи из основной части. Каждый рисунок и формула должны быть отдельным абзацем. Объединённые ячейки сохраняются. Переносы и подписи «Продолжение таблицы» проверьте перед печатью.'));
+    objects.append(h('p',{class:'hint'},'Подписи вводите без номера. Если заполняете список, укажите подпись для каждого объекта этого вида и удалите прежние подписи из основной части. Каждый рисунок и формула должны быть отдельным абзацем. Объединённые ячейки сохраняются. Переносы и расположение подписей проверьте перед печатью. Для повторяемого заголовка с рисунками, полями или закладками сначала подготовьте текстовый вариант.'));
     const books=group('8. Несколько книг');
     const bookTitles=field(books,'bookTitles','Названия всех книг — по одному на строке',{multiline:true,maxlength:6020});
     const bookNumber=field(books,'bookNumber','Номер создаваемой книги',{type:'number',min:1,max:20,value:1});
@@ -118,9 +120,20 @@ window.CloudReportForm = (() => {
         report.sources=sources.map(s=>Object.fromEntries(Object.entries(s).filter(([k,c])=>!['panel','legend'].includes(k)&&!c.disabled).map(([k,c])=>[k,k==='year'?Number(c.value):c.value.trim()])));
         report.appendices=appendices.map(a=>({title:a.title.value.trim(),text:a.text.value.trim()}));
         const lines=value=>value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
-        if(tables.value.trim()||figures.value.trim()||formulas.checked)report.objects={tables:lines(tables.value),figures:lines(figures.value),table_header_rows:Number(headerRows.value),number_formulas:formulas.checked};
+        if(tables.value.trim()||figures.value.trim()||formulas.checked||tableBreaks.value.trim())report.objects={tables:lines(tables.value),figures:lines(figures.value),table_header_rows:Number(headerRows.value),number_formulas:formulas.checked};
+        if(tableBreaks.value.trim()){
+          const entries=tableBreaks.value.replace(/\r\n/g,'\n').replace(/\n$/,'').split('\n');
+          report.objects.table_break_rows=entries.map(line=>{
+            if(line.trim()==='-')return [];
+            if(!/^\s*[1-9][0-9]*(?:\s*,\s*[1-9][0-9]*)*\s*$/.test(line))throw Error('Укажите номера строк через запятую или «-» для таблицы без переноса');
+            const rows=line.split(',').map(Number);
+            if(rows.some((n,i)=>!Number.isSafeInteger(n)||n<=(i?rows[i-1]:Number(headerRows.value))))throw Error('Строки переноса должны возрастать и находиться после заголовка таблицы');
+            return rows;
+          });
+          if(entries.length!==report.objects.tables.length)throw Error('Для переносов укажите подпись и строку настроек для каждой таблицы');
+        }
         if(bookTitles.value.trim())report.book={number:Number(bookNumber.value),titles:lines(bookTitles.value),...Object.fromEntries(Object.entries(starts).map(([k,c])=>[k,Number(c.value)]))};
-        for(const key of ['tableTitles','figureTitles','headerRows','bookTitles','bookNumber',...Object.keys(starts)])delete report[key];
+        for(const key of ['tableTitles','figureTitles','headerRows','tableBreaks','bookTitles','bookNumber',...Object.keys(starts)])delete report[key];
         fieldset.disabled=true;result.textContent='Собираю отчёт…';
         const data=await api('POST','/api/files/'+node.id+'/format',{version:full.version_id,name:name.value,report});
         result.replaceChildren(h('p',null,'Отчёт сохранён. Исходный файл не изменён.'),h('a',{href:'/api/files/'+data.file.id+'/content'},'Скачать '+data.file.name),h('h4',null,'Перед печатью'),h('ul',null,...(data.review?.manual_review||[]).map(s=>h('li',null,s))));
