@@ -2,6 +2,7 @@ package mail
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"mime"
 	"strings"
 	"time"
+
+	"github.com/andrk774/cloudbox/internal/antivirus"
 
 	_ "github.com/emersion/go-message/charset" // windows-1251, KOI8-R и прочие кодировки старых писем
 	gomail "github.com/emersion/go-message/mail"
@@ -137,15 +140,37 @@ func (in *inliner) fits(p part, size int) bool {
 	return true
 }
 
-// Parse разбирает письмо для показа.
+// Parse parses MIME without a security decision. Network-facing display uses
+// ParseForDisplay, which scans all HTML and inline image bytes before release.
 func Parse(msg []byte) (*Parsed, error) {
+	return parseMessage(msg, nil)
+}
+
+func ParseForDisplay(ctx context.Context, msg []byte) (*Parsed, error) {
+	return parseMessage(msg, func(data []byte) error {
+		return antivirus.Scan(ctx, bytes.NewReader(data), int64(len(data)))
+	})
+}
+
+func parseMessage(msg []byte, scan func([]byte) error) (*Parsed, error) {
 	out := &Parsed{From: []Address{}, To: []Address{}, Cc: []Address{}, ReplyTo: []Address{}, Inline: map[string]string{},
 		Attachments: []Attachment{}, References: []string{}}
 	var inl inliner
 	idx := 0
 	mr, err := walk(msg, func(p part) error {
 		if p.kind == "text" || p.kind == "html" {
-			b, _ := io.ReadAll(io.LimitReader(p.body, maxTextPart))
+			b, err := io.ReadAll(io.LimitReader(p.body, maxTextPart+1))
+			if err != nil {
+				return err
+			}
+			if len(b) > maxTextPart {
+				return errors.New("текст письма превышает допустимый размер")
+			}
+			if p.kind == "html" && scan != nil {
+				if err := scan(b); err != nil {
+					return err
+				}
+			}
 			if p.kind == "text" && out.Text == "" {
 				out.Text = string(b)
 			} else if p.kind == "html" && out.HTML == "" {
@@ -153,8 +178,19 @@ func Parse(msg []byte) (*Parsed, error) {
 			}
 			return nil
 		}
-		b, _ := io.ReadAll(io.LimitReader(p.body, maxAttachSize))
+		b, err := io.ReadAll(io.LimitReader(p.body, maxAttachSize+1))
+		if err != nil {
+			return err
+		}
+		if len(b) > maxAttachSize {
+			return errors.New("часть письма превышает допустимый размер")
+		}
 		if inl.fits(p, len(b)) {
+			if scan != nil {
+				if err := scan(b); err != nil {
+					return err
+				}
+			}
 			out.Inline[p.cid] = "data:" + p.mime + ";base64," + base64.StdEncoding.EncodeToString(b)
 			return nil
 		}
@@ -162,7 +198,7 @@ func Parse(msg []byte) (*Parsed, error) {
 		idx++
 		return nil
 	})
-	if mr == nil {
+	if err != nil || mr == nil {
 		return nil, err
 	}
 	h := mr.Header
