@@ -172,6 +172,7 @@ func TestIMAPFlow(t *testing.T) {
 }
 
 func TestSend(t *testing.T) {
+	mailScanDaemon(t, "stream: OK\x00")
 	ctx := context.Background()
 	s, a, srv := setup(t)
 	out := &Outgoing{To: []string{"Маша <masha@example.org>"}, Cc: []string{"petya@example.org"}, Bcc: []string{"secret@example.org"},
