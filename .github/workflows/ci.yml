@@ -47,6 +47,13 @@ jobs:
         run: |
           python3 scripts/check-report-contract.py
           node --check web/static/report-format.js
+      - name: Report table continuation form
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+        run: |
+          npm install --prefix "$RUNNER_TEMP/report-ui" --no-fund --no-audit --ignore-scripts playwright@1.65.0
+          export NODE_PATH="$RUNNER_TEMP/report-ui/node_modules"
+          node tools/test-report-table-breaks.cjs
       - name: Unit-тесты
         env:
           TEST_DATABASE_URL: postgres://cloudbox:cloudbox@127.0.0.1:5432/cloudbox?sslmode=disable
