@@ -22,30 +22,32 @@ import (
 // Report contains author-supplied facts. The formatter never invents results,
 // signatories, registration numbers or bibliographic records.
 type Report struct {
-	Ministry       string       `json:"ministry"`
-	Organization   string       `json:"organization"`
-	Abbreviation   string       `json:"abbreviation"`
-	UDC            string       `json:"udc"`
-	ResearchNumber string       `json:"research_number"`
-	ReportNumber   string       `json:"report_number"`
-	Approver       string       `json:"approver"`
-	Supervisor     string       `json:"supervisor"`
-	Topic          string       `json:"topic"`
-	Title          string       `json:"title"`
-	Kind           string       `json:"kind"`
-	Stage          int          `json:"stage,omitempty"`
-	Code           string       `json:"code"`
-	City           string       `json:"city"`
-	Year           int          `json:"year"`
-	Authors        []Author     `json:"authors"`
-	Keywords       []string     `json:"keywords"`
-	Abstract       string       `json:"abstract"`
-	Introduction   string       `json:"introduction"`
-	Conclusion     string       `json:"conclusion"`
-	Terms          []Definition `json:"terms"`
-	Abbreviations  []Definition `json:"abbreviations"`
-	Sources        []Source     `json:"sources"`
-	Appendices     []Appendix   `json:"appendices"`
+	Ministry       string         `json:"ministry"`
+	Organization   string         `json:"organization"`
+	Abbreviation   string         `json:"abbreviation"`
+	UDC            string         `json:"udc"`
+	ResearchNumber string         `json:"research_number"`
+	ReportNumber   string         `json:"report_number"`
+	Approver       string         `json:"approver"`
+	Supervisor     string         `json:"supervisor"`
+	Topic          string         `json:"topic"`
+	Title          string         `json:"title"`
+	Kind           string         `json:"kind"`
+	Stage          int            `json:"stage,omitempty"`
+	Code           string         `json:"code"`
+	City           string         `json:"city"`
+	Year           int            `json:"year"`
+	Authors        []Author       `json:"authors"`
+	Keywords       []string       `json:"keywords"`
+	Abstract       string         `json:"abstract"`
+	Introduction   string         `json:"introduction"`
+	Conclusion     string         `json:"conclusion"`
+	Terms          []Definition   `json:"terms"`
+	Abbreviations  []Definition   `json:"abbreviations"`
+	Sources        []Source       `json:"sources"`
+	Appendices     []Appendix     `json:"appendices"`
+	Objects        *ReportObjects `json:"objects,omitempty"`
+	Book           *ReportBook    `json:"book,omitempty"`
 }
 
 type Author struct {
@@ -95,6 +97,9 @@ func validText(s string, min, max int) bool {
 	return true
 }
 func (r Report) Validate() error {
+	if err := r.validateAdvanced(); err != nil {
+		return err
+	}
 	for _, f := range []struct {
 		name, value string
 		min, max    int
@@ -350,7 +355,7 @@ func citationOrder(text string, n int) error {
 	return nil
 }
 
-// ApplyReport assembles a single-volume report from a main-body DOCX. Existing
+// ApplyReport assembles one report book from a main-body DOCX. Existing
 // pictures, tables, relationships and text stay in the package. Multi-section
 // documents and already assembled reports are rejected rather than silently lost.
 func ApplyReport(data []byte, r Report) ([]byte, ReportReview, error) {
@@ -429,6 +434,15 @@ func ApplyReport(data []byte, r Report) ([]byte, ReportReview, error) {
 	if sections > 1 {
 		return fail(errors.New("для сборки отчёта нужен DOCX основной части без дополнительных разрывов разделов"))
 	}
+	doc, e = formatReportObjects(doc, r, &review)
+	if e != nil {
+		return fail(e)
+	}
+	root, e = parse(doc)
+	if e != nil {
+		return fail(e)
+	}
+	body = child(root, "body")
 	var edits []edit
 	index := reportIndex{prefix: "MangoGost_", next: 100000}
 	for strings.Contains(string(doc), index.prefix) {
@@ -449,6 +463,9 @@ func ApplyReport(data []byte, r Report) ([]byte, ReportReview, error) {
 	usedBookmark(root)
 	var mainEntries []reportIndexEntry
 	nums := [3]int{}
+	if r.Book != nil {
+		nums[0] = r.Book.FirstSection - 1
+	}
 	headingCount := 0
 	var contentText strings.Builder
 	for _, n := range body.children {
@@ -527,7 +544,7 @@ func ApplyReport(data []byte, r Report) ([]byte, ReportReview, error) {
 	main := string(doc[body.openEnd:end])
 	front := r.front(tables, pictures, &index)
 	if headingCount == 0 {
-		main = index.heading("1 Основная часть", "left", true) + main
+		main = index.heading(fmt.Sprint(nums[0]+1)+" Основная часть", "left", true) + main
 	} else {
 		index.entries = append(index.entries, mainEntries...)
 	}
@@ -541,7 +558,15 @@ func ApplyReport(data []byte, r Report) ([]byte, ReportReview, error) {
 		tail += index.heading(label, "center", true) + reportP("(справочное)", "center", false, false, false) + reportP(a.Title, "center", true, false, false) + reportText(a.Text)
 		index.entries[len(index.entries)-1].title = label + ". " + a.Title
 	}
-	front = strings.Replace(front, "<!--MANGO_GOST_CONTENTS-->", index.contents(), 1)
+	contents := index.contents()
+	if r.Book != nil && r.Book.Number == 1 {
+		for i, title := range r.Book.Titles {
+			if i > 0 {
+				contents += reportP(fmt.Sprintf("Книга %d. %s", i+1, title), "left", false, false, false)
+			}
+		}
+	}
+	front = strings.Replace(front, "<!--MANGO_GOST_CONTENTS-->", contents, 1)
 	const relNS = "http://schemas.openxmlformats.org/package/2006/relationships"
 	rels := parts["word/_rels/document.xml.rels"]
 	if len(rels) == 0 {
@@ -586,6 +611,11 @@ func ApplyReport(data []byte, r Report) ([]byte, ReportReview, error) {
 	}
 	parts["word/"+firstFooter] = []byte(`<w:ftr xmlns:w="` + ns + `">` + reportP(r.City+" "+strconv.Itoa(r.Year), "center", false, false, false) + `</w:ftr>`)
 	sec := `<w:sectPr><w:footerReference xmlns:r="` + officeNS + `" w:type="default" r:id="` + id + `"/><w:footerReference xmlns:r="` + officeNS + `" w:type="first" r:id="` + firstID + `"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="850" w:bottom="1134" w:left="1701" w:header="720" w:footer="720" w:gutter="0"/><w:pgNumType w:start="1"/><w:titlePg/></w:sectPr>`
+	if r.Book != nil {
+		sec = strings.Replace(sec, `w:start="1"`, fmt.Sprintf(`w:start="%d"`, r.Book.FirstPage), 1)
+		review.Applied = append(review.Applied, "Титульный лист и содержание выбранной книги; начальные номера из формы")
+		review.Manual = append(review.Manual, "Сверьте общие реквизиты всех книг и сквозные номера после окончательной пагинации")
+	}
 	doc, e = applyEdits(doc, []edit{{body.openEnd, body.closeStart, front + main + tail + sec}})
 	if e != nil {
 		return fail(e)
@@ -797,6 +827,10 @@ func (r Report) front(tables, pictures int, index *reportIndex) string {
 		kind = "промежуточный"
 	}
 	add("("+kind+")", "center", false)
+	if r.Book != nil {
+		add(fmt.Sprintf("Книга %d", r.Book.Number), "center", false)
+		add(r.Book.Titles[r.Book.Number-1], "center", false)
+	}
 	if r.Kind == "interim" {
 		add("Этап "+strconv.Itoa(r.Stage), "center", false)
 	}
@@ -820,7 +854,12 @@ func (r Report) front(tables, pictures int, index *reportIndex) string {
 	}
 	b.WriteString(`</w:tbl><w:p/>`)
 	b.WriteString(reportP("РЕФЕРАТ", "center", true, true, false))
-	b.WriteString(`<w:p><w:pPr><w:ind w:firstLine="709"/></w:pPr>` + reportRun("Отчёт ") + reportField("NUMPAGES") + reportRun(fmt.Sprintf(" с., 1 кн., %d рис., %d табл., %d источн., %d прил.", pictures, tables, len(r.Sources), len(r.Appendices))) + `</w:p>`)
+	label, books := "Отчёт ", 1
+	if r.Book != nil {
+		label = fmt.Sprintf("Книга %d: ", r.Book.Number)
+		books = len(r.Book.Titles)
+	}
+	b.WriteString(`<w:p><w:pPr><w:ind w:firstLine="709"/></w:pPr>` + reportRun(label) + reportField("NUMPAGES") + reportRun(fmt.Sprintf(" с., %d рис., %d табл., %d источн., %d прил.; отчёт в %d кн.", pictures, tables, len(r.Sources), len(r.Appendices), books)) + `</w:p>`)
 	keys := make([]string, len(r.Keywords))
 	for i, s := range r.Keywords {
 		keys[i] = strings.ToUpper(strings.TrimSpace(s))

@@ -79,7 +79,7 @@ paths:
                 version: {type: string, format: uuid}
                 name: {type: string, description: New valid filename ending in .docx}
                 profile: {$ref: '#/components/schemas/Profile'}
-                report: {type: object, description: Author-supplied report facts; see adjacent documented example and Report.Validate}
+                report: {$ref: '#/components/schemas/Report'}
               anyOf:
                 - required: [profile]
                 - required: [report]
@@ -143,6 +143,374 @@ components:
         bottom_mm: {type: number, minimum: 10, maximum: 40}
         indent_mm: {type: number, minimum: 0, maximum: 20}
         alignment: {enum: [left, both]}
+    Report:
+      type: object
+      properties:
+        ministry:
+          type: string
+          minLength: 0
+          maxLength: 500
+        organization:
+          type: string
+          minLength: 1
+          maxLength: 500
+        abbreviation:
+          type: string
+          minLength: 1
+          maxLength: 150
+        udc:
+          type: string
+          minLength: 1
+          maxLength: 80
+        research_number:
+          type: string
+          minLength: 0
+          maxLength: 150
+        report_number:
+          type: string
+          minLength: 0
+          maxLength: 150
+        approver:
+          type: string
+          minLength: 1
+          maxLength: 300
+        supervisor:
+          type: string
+          minLength: 1
+          maxLength: 300
+        topic:
+          type: string
+          minLength: 1
+          maxLength: 500
+        title:
+          type: string
+          minLength: 1
+          maxLength: 500
+        code:
+          type: string
+          minLength: 0
+          maxLength: 150
+        city:
+          type: string
+          minLength: 1
+          maxLength: 100
+        abstract:
+          type: string
+          minLength: 1
+          maxLength: 3000
+        introduction:
+          type: string
+          minLength: 1
+          maxLength: 20000
+        conclusion:
+          type: string
+          minLength: 1
+          maxLength: 20000
+        kind:
+          enum:
+          - final
+          - interim
+        stage:
+          type: integer
+          minimum: 0
+          maximum: 999
+        year:
+          type: integer
+          minimum: 1900
+          maximum: 2200
+        authors:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReportAuthor'
+          minItems: 1
+          maxItems: 50
+        keywords:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 100
+          minItems: 5
+          maxItems: 15
+        terms:
+          type: [array, 'null']
+          items:
+            $ref: '#/components/schemas/ReportDefinition'
+          minItems: 0
+          maxItems: 100
+        abbreviations:
+          type: [array, 'null']
+          items:
+            $ref: '#/components/schemas/ReportDefinition'
+          minItems: 0
+          maxItems: 100
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReportSource'
+          minItems: 1
+          maxItems: 100
+        appendices:
+          type: [array, 'null']
+          items:
+            $ref: '#/components/schemas/ReportAppendix'
+          minItems: 0
+          maxItems: 20
+        objects:
+          anyOf:
+          - $ref: '#/components/schemas/ReportObjects'
+          - type: 'null'
+        book:
+          anyOf:
+          - $ref: '#/components/schemas/ReportBook'
+          - type: 'null'
+      required:
+      - organization
+      - abbreviation
+      - udc
+      - approver
+      - supervisor
+      - topic
+      - title
+      - kind
+      - city
+      - year
+      - authors
+      - keywords
+      - abstract
+      - introduction
+      - conclusion
+      - sources
+      description: Author facts; trim strings before validation. Control characters except tab/CR/LF are rejected. Each
+        source needs a citation in first-use order. No facts or captions are invented.
+      allOf:
+      - if:
+          properties:
+            kind:
+              const: interim
+        then:
+          required:
+          - stage
+          properties:
+            stage:
+              type: integer
+              minimum: 1
+              maximum: 999
+    ReportAuthor:
+      type: object
+      properties:
+        role:
+          type: string
+          minLength: 1
+          maxLength: 200
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        sections:
+          type: string
+          minLength: 1
+          maxLength: 300
+      required:
+      - role
+      - name
+      - sections
+    ReportDefinition:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 150
+        meaning:
+          type: string
+          minLength: 1
+          maxLength: 1000
+      required:
+      - name
+      - meaning
+    ReportAppendix:
+      type: object
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 500
+        text:
+          type: string
+          minLength: 1
+          maxLength: 20000
+      required:
+      - title
+      - text
+    ReportSource:
+      type: object
+      properties:
+        kind:
+          enum:
+          - book
+          - article
+          - web
+        authors:
+          type: string
+          minLength: 0
+          maxLength: 1000
+        title:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        year:
+          type: integer
+          minimum: 1500
+          maximum: 2200
+        city:
+          type: string
+          minLength: 0
+          maxLength: 500
+        publisher:
+          type: string
+          minLength: 0
+          maxLength: 500
+        journal:
+          type: string
+          minLength: 0
+          maxLength: 500
+        issue:
+          type: string
+          minLength: 0
+          maxLength: 500
+        pages:
+          type: string
+          minLength: 0
+          maxLength: 500
+        url:
+          type: string
+          maxLength: 2048
+        accessed:
+          type: string
+      required:
+      - kind
+      - title
+      - year
+      allOf:
+      - if:
+          properties:
+            kind:
+              const: book
+        then:
+          required:
+          - city
+          - publisher
+          properties:
+            city:
+              minLength: 1
+            publisher:
+              minLength: 1
+      - if:
+          properties:
+            kind:
+              const: article
+        then:
+          required:
+          - journal
+          - pages
+          properties:
+            journal:
+              minLength: 1
+            pages:
+              minLength: 1
+      - if:
+          properties:
+            kind:
+              const: web
+        then:
+          required:
+          - url
+          - accessed
+          properties:
+            url:
+              minLength: 1
+              pattern: ^https?://
+            accessed:
+              minLength: 1
+              format: date
+    ReportObjects:
+      type: object
+      properties:
+        tables:
+          type: [array, 'null']
+          items:
+            type: string
+            minLength: 1
+            maxLength: 500
+          minItems: 0
+          maxItems: 200
+        figures:
+          type: [array, 'null']
+          items:
+            type: string
+            minLength: 1
+            maxLength: 500
+          minItems: 0
+          maxItems: 200
+        table_header_rows:
+          type: integer
+          minimum: 0
+          maximum: 10
+        number_formulas:
+          type: boolean
+      required: []
+      description: Optional captions in order of all top-level tables / standalone figure paragraphs. Lists must match
+        the corresponding object count. Existing captions must be moved into the form. OMML numbering only for separate
+        formula paragraphs; merged cells and image files are preserved. Table continuation captions and wide objects
+        require review.
+    ReportBook:
+      type: object
+      properties:
+        number:
+          type: integer
+          minimum: 1
+          maximum: 20
+        titles:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 300
+          minItems: 2
+          maxItems: 20
+        first_page:
+          type: integer
+          minimum: 1
+          maximum: 99999
+        first_section:
+          type: integer
+          minimum: 1
+          maximum: 99999
+        first_table:
+          type: integer
+          minimum: 1
+          maximum: 99999
+        first_figure:
+          type: integer
+          minimum: 1
+          maximum: 99999
+        first_formula:
+          type: integer
+          minimum: 1
+          maximum: 99999
+      required:
+      - number
+      - titles
+      - first_page
+      - first_section
+      - first_table
+      - first_figure
+      - first_formula
+      description: One DOCX per book. number cannot exceed titles count; first book offsets must all equal 1. Offsets
+        of later books are supplied after pagination. The first book contents lists titles of other books. Cross-book
+        totals and references require author review.
+
   responses:
     Unauthorized:
       description: Session missing or expired; authenticate again
