@@ -134,12 +134,7 @@ func (s *Server) mailAttachmentData(w http.ResponseWriter, r *http.Request, fold
 	if !ok {
 		return nil, nil, nil, false
 	}
-	raw, err := s.Mail.Raw(r.Context(), a, folder, uid)
-	if err != nil {
-		fail(w, err)
-		return nil, nil, nil, false
-	}
-	att, data, err := mail.AttachmentData(raw, n)
+	att, data, err := s.Mail.Attachment(r.Context(), a, folder, uid, n)
 	if err != nil {
 		fail(w, err)
 		return nil, nil, nil, false

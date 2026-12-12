@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/andrk774/cloudbox/internal/antivirus"
 	gomail "github.com/emersion/go-message/mail"
 	"github.com/emersion/go-sasl"
 	"github.com/emersion/go-smtp"
@@ -212,6 +213,13 @@ func (s *Service) Send(ctx context.Context, a *Account, m *Outgoing) error {
 	msg, rcpt, err := build(a, m, time.Now())
 	if err != nil {
 		return err
+	}
+	// Scan every attachment, including files read from existing CloudBox storage,
+	// before opening SMTP. A rejected or unavailable scan sends no partial mail.
+	for _, f := range m.Files {
+		if err := antivirus.Scan(ctx, bytes.NewReader(f.Data), int64(len(f.Data))); err != nil {
+			return err
+		}
 	}
 	c, err := s.smtpClient(ctx, a)
 	if err != nil {
