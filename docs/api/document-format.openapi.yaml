@@ -1,0 +1,167 @@
+openapi: 3.1.0
+info:
+  title: CloudBox document formatting
+  version: '2026-12-12'
+  description: |
+    Focused contract for document formatting. This is not the complete CloudBox API.
+    Files and source versions are UUID strings. HTTPS session cookies, session bearer
+    tokens or supported app passwords authenticate the caller. A public share token
+    cannot call these routes. Cookie requests must pass the application's Origin check.
+servers:
+  - url: https://cloud.mangoecosystem.ru
+security:
+  - sessionCookie: []
+  - bearerSession: []
+  - appPassword: []
+paths:
+  /api/docs/format-plan:
+    post:
+      operationId: planDocumentFormatting
+      summary: Ask the configured AI provider for bounded formatting parameters
+      description: Sends requirements only after consent. Does not send a file or apply edits. 20 attempts per user/IP window of 24 hours.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [requirements, consent]
+              properties:
+                requirements: {type: string, minLength: 1, maxLength: 4000}
+                consent: {const: true}
+            example: {requirements: 'Times New Roman 14, line spacing 1.5, margins 30/15/20/20 mm', consent: true}
+      responses:
+        '200':
+          description: Validated parameters; requires explicit application in a separate request
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [profile, notice]
+                properties:
+                  profile: {$ref: '#/components/schemas/Profile'}
+                  notice: {type: string}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '429': {$ref: '#/components/responses/Limited'}
+        '502':
+          description: Provider failed or returned unsupported parameters; use manual input
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example: {error: 'ИИ не вернул параметры. Можно выбрать их вручную.'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/files/{id}/format:
+    post:
+      operationId: createFormattedDocumentCopy
+      summary: Format a DOCX or assemble a report from its main body
+      description: |
+        Requires read access to the source. Output is a new file in the caller's root.
+        A same-name file is never overwritten. Source version is checked before and
+        after formatting. E2E files and input above 10 MiB are rejected. 50 attempts
+        per user/IP window of 24 hours; at most two active transformations per process.
+        Report structure and field bounds are described in DOCS_REPORT_GOST.md and
+        validated by internal/docformat.Report.Validate. The report example is in
+        document-report.example.json. If report is present it takes precedence over profile.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, name]
+              properties:
+                version: {type: string, format: uuid}
+                name: {type: string, description: New valid filename ending in .docx}
+                profile: {$ref: '#/components/schemas/Profile'}
+                report: {type: object, description: Author-supplied report facts; see adjacent documented example and Report.Validate}
+              anyOf:
+                - required: [profile]
+                - required: [report]
+            example:
+              version: 00000000-0000-4000-8000-000000000001
+              name: formatted-copy.docx
+              profile: {font: Times New Roman, size_pt: 14, line_spacing: 1.5, left_mm: 30, right_mm: 15, top_mm: 20, bottom_mm: 20, indent_mm: 12.5, alignment: both}
+      responses:
+        '201':
+          description: Created file metadata, source version, applied profile and optional report review
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [file, source_version, profile, review]
+                properties:
+                  file: {type: object, description: Standard CloudBox file metadata, including id and name}
+                  source_version: {type: string, format: uuid}
+                  profile: {$ref: '#/components/schemas/Profile'}
+                  review:
+                    type: [object, 'null']
+                    properties:
+                      standard: {type: string}
+                      applied: {type: array, items: {type: string}}
+                      manual_review: {type: array, items: {type: string}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Permission or same-origin check denied}
+        '404': {description: Source not found or not accessible to the caller}
+        '409':
+          description: Source version changed or output name already exists; reload or choose another name
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example: {error: 'Документ изменился. Обновите сведения о файле.'}
+        '413': {description: Storage or scanner size limit exceeded}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '429': {$ref: '#/components/responses/Limited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '500': {description: Internal storage or server failure; original file is preserved}
+components:
+  securitySchemes:
+    sessionCookie: {type: apiKey, in: cookie, name: __Host-cloudbox_session}
+    bearerSession: {type: http, scheme: bearer, description: Opaque CloudBox session token, not a JWT}
+    appPassword: {type: http, scheme: basic, description: Username and supported application password}
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
+    Profile:
+      type: object
+      required: [font, size_pt, line_spacing, left_mm, right_mm, top_mm, bottom_mm, indent_mm, alignment]
+      properties:
+        font: {enum: [Times New Roman, Arial, Calibri]}
+        size_pt: {type: number, minimum: 8, maximum: 24, multipleOf: 0.5}
+        line_spacing: {type: number, minimum: 1, maximum: 2}
+        left_mm: {type: number, minimum: 10, maximum: 40}
+        right_mm: {type: number, minimum: 10, maximum: 40}
+        top_mm: {type: number, minimum: 10, maximum: 40}
+        bottom_mm: {type: number, minimum: 10, maximum: 40}
+        indent_mm: {type: number, minimum: 0, maximum: 20}
+        alignment: {enum: [left, both]}
+  responses:
+    Unauthorized:
+      description: Session missing or expired; authenticate again
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Invalid:
+      description: Invalid facts, unsupported DOCX, missing consent, invalid references or antivirus rejection; display error and retain the form
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {error: 'на каждый источник нужна ссылка [номер] в тексте отчёта'}
+    Limited:
+      description: Daily application quota reached; wait before retrying
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Unavailable:
+      description: Provider not configured, formatting slots full or antivirus unavailable; retry later or configure the provider as administrator
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}

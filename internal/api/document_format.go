@@ -66,9 +66,19 @@ func (s *Server) documentFormat(w http.ResponseWriter, r *http.Request) {
 		Version string            `json:"version"`
 		Name    string            `json:"name"`
 		Profile docformat.Profile `json:"profile"`
+		Report  *docformat.Report `json:"report,omitempty"`
 	}
-	if readJSON(r, &v) != nil || v.Profile.Validate() != nil || files.ValidateName(v.Name) != nil || !strings.HasSuffix(strings.ToLower(v.Name), ".docx") {
+	if readJSON(r, &v) != nil || files.ValidateName(v.Name) != nil || !strings.HasSuffix(strings.ToLower(v.Name), ".docx") {
 		writeErr(w, 422, "Проверьте параметры и имя нового DOCX")
+		return
+	}
+	if v.Report != nil {
+		if err := v.Report.Validate(); err != nil {
+			writeErr(w, 422, err.Error())
+			return
+		}
+	} else if v.Profile.Validate() != nil {
+		writeErr(w, 422, "Проверьте параметры оформления")
 		return
 	}
 	if n.IsDir || n.E2E || !strings.HasSuffix(strings.ToLower(n.Name), ".docx") || n.Size > 10<<20 {
@@ -101,7 +111,16 @@ func (s *Server) documentFormat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 422, "Не удалось прочитать DOCX до 10 МиБ")
 		return
 	}
-	formatted, e := docformat.Apply(data, v.Profile)
+	var formatted []byte
+	var review *docformat.ReportReview
+	if v.Report != nil {
+		var checked docformat.ReportReview
+		formatted, checked, e = docformat.ApplyReport(data, *v.Report)
+		review = &checked
+		v.Profile = docformat.Profile{Font: "Times New Roman", Size: 14, Line: 1.5, Left: 30, Right: 15, Top: 20, Bottom: 20, Indent: 12.5, Align: "both"}
+	} else {
+		formatted, e = docformat.Apply(data, v.Profile)
+	}
 	if e != nil {
 		writeErr(w, 422, "Этот DOCX не поддерживается: "+e.Error())
 		return
@@ -121,5 +140,5 @@ func (s *Server) documentFormat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.logAct(r, userFrom(r).ID, "document_format_copy", result, "")
-	writeJSON(w, 201, map[string]any{"file": result, "source_version": v.Version, "profile": v.Profile})
+	writeJSON(w, 201, map[string]any{"file": result, "source_version": v.Version, "profile": v.Profile, "review": review})
 }
