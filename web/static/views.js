@@ -514,6 +514,7 @@ async function viewAdmin() {
   const gb = b => b > 0 ? (b / 1073741824).toFixed(b % 1073741824 ? 1 : 0) + ' ГБ' : '∞';
   const gname = h('input', { type: 'text', placeholder: 'Название группы' });
   els.content.replaceChildren(
+    h('div', { class: 'card', style: 'max-width:900px' }, h('h2', null, 'Проверка файлов'), h('a', { href: 'https://id.mangoecosystem.ru/admin/mango-ecosystem/console/mango/admin/antivirus', target: '_blank', rel: 'noopener noreferrer', class: 'btn' }, 'Управление ClamAV')),
     h('div', { class: 'card', style: 'max-width:900px' }, h('h2', null, 'Новый пользователь'),
       h('div', { class: 'row' },
         h('div', null, h('label', null, 'Имя'), name), h('div', null, h('label', null, 'Пароль'), pw),

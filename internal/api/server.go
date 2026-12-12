@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/andrk774/cloudbox/internal/antivirus"
+	"github.com/andrk774/cloudbox/internal/errorreport"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -19,6 +20,7 @@ import (
 	"github.com/andrk774/cloudbox/internal/config"
 	"github.com/andrk774/cloudbox/internal/files"
 	"github.com/andrk774/cloudbox/internal/mail"
+	"github.com/andrk774/cloudbox/internal/mangodocs"
 	"github.com/andrk774/cloudbox/internal/metrics"
 	"github.com/andrk774/cloudbox/internal/netx"
 	"github.com/andrk774/cloudbox/internal/oidc"
@@ -36,6 +38,8 @@ const (
 )
 
 type Server struct {
+	Errors          *errorreport.Reporter
+	Docs            *mangodocs.Service
 	Cfg             config.Config
 	DB              *sql.DB
 	Auth            *auth.Service
@@ -72,8 +76,11 @@ func tokenFrom(r *http.Request) string {
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	if s.Docs != nil {
+		s.Docs.Routes(mux)
+	}
 	h := mux.HandleFunc
-	h("POST /api/automation/submissions", s.formInbox)
+	h("POST /api/diagnostics/events", s.need(s.diagnosticEvent))
 	h("POST /api/auth/mobile/exchange", s.exchangeMobileLogin)
 	h("GET /api/connections", s.need(s.connectionList))
 	h("POST /api/connections/{provider}/start", s.need(s.connectionStart))
@@ -93,6 +100,11 @@ func (s *Server) Handler() http.Handler {
 	h("POST /api/auth/forgot", s.forgotPassword)
 	h("POST /api/auth/recovery", s.redeemRecovery)
 	h("GET /api/me/recovery", s.need(s.getRecovery))
+	h("GET /api/docs/ai/status", s.need(s.documentAIStatus))
+	h("POST /api/files/{id}/assistant", s.need(s.documentAssistant))
+	h("POST /api/docs/format-plan", s.need(s.documentFormatPlan))
+	h("POST /api/files/{id}/format", s.need(s.documentFormat))
+	h("POST /api/automation/submissions", s.formInbox)
 	h("POST /api/me/recovery", s.need(s.setRecovery))
 	h("GET /api/auth/oidc/start", s.oidcStart)
 	h("GET /api/auth/oidc/callback", s.oidcCallback)
@@ -290,6 +302,9 @@ func (s *Server) Handler() http.Handler {
 			mux.ServeHTTP(w, r)
 		}
 	})
+	if s.Docs != nil {
+		return s.Docs.HostGate(s.middleware(root))
+	}
 	return s.middleware(root)
 }
 
@@ -313,14 +328,14 @@ func (s *Server) static() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		if p != "/" {
-			if _, err := fs.Stat(s.Web, strings.TrimPrefix(p, "/")); err != nil {
+			if _, err := fs.Stat(s.Web, strings.Trim(p, "/")); err != nil {
 				// SPA: неизвестный путь отдаём index.html
 				r = r.Clone(r.Context())
 				r.URL.Path = "/"
 			}
 		}
 		switch {
-		case r.URL.Path == "/" || strings.HasSuffix(r.URL.Path, ".js") || strings.HasSuffix(r.URL.Path, ".css") ||
+		case r.URL.Path == "/" || strings.HasSuffix(r.URL.Path, "/") || strings.HasSuffix(r.URL.Path, ".html") || strings.HasSuffix(r.URL.Path, ".js") || strings.HasSuffix(r.URL.Path, ".css") ||
 			strings.HasSuffix(r.URL.Path, ".webmanifest"):
 			w.Header().Set("Cache-Control", "no-cache")
 		}
@@ -383,6 +398,14 @@ func routeOf(p string) string {
 
 func (s *Server) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if value := recover(); value != nil {
+				if err, ok := value.(error); !ok || !errors.Is(err, http.ErrAbortHandler) {
+					s.Errors.Report("server", errorreport.CodeEvent("Panic", "api", 2))
+				}
+				panic(value)
+			}
+		}()
 		start := time.Now()
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")

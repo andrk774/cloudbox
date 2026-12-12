@@ -13,31 +13,31 @@ import (
 )
 
 type Config struct {
-	SocialNetURL string
-	SocialNetClientID string
+	SocialNetURL          string
+	SocialNetClientID     string
 	SocialNetClientSecret string
-	MessengerURL string
-	RedisURL          string
-	RedisPrefix       string
-	AuthMode          string // standalone | hybrid | ecosystem
-	SMTPHost          string
-	SMTPPort          string
-	SMTPUser          string
-	SMTPPassword      string
-	SMTPFrom          string
-	Listen            string
-	DatabaseURL       string
-	PublicURL         string // внешний адрес, например https://cloud.example.ru
-	Secret            string // ключ для подписи cookie публичных ссылок
-	SecretGenerated   bool   // CB_SECRET не задан и сгенерирован при запуске (меняется при каждом перезапуске)
-	MailAllowPrivate  bool   // почта: разрешить серверы в локальной сети (и без шифрования — только им)
-	MailExtraPorts    string // почта: дополнительные разрешённые порты через запятую (Proton Mail Bridge: 1143,1025)
-	AllowRegistration bool
-	DefaultQuotaMB    int64 // 0 — без ограничения
-	MaxVersions       int   // сколько старых версий хранить на файл
-	TrashDays         int   // через сколько дней чистить корзину
-	MaxUploadMB       int64
-	TmpDir            string
+	MessengerURL          string
+	RedisURL              string
+	RedisPrefix           string
+	AuthMode              string // standalone | hybrid | ecosystem
+	SMTPHost              string
+	SMTPPort              string
+	SMTPUser              string
+	SMTPPassword          string
+	SMTPFrom              string
+	Listen                string
+	DatabaseURL           string
+	PublicURL             string // внешний адрес, например https://cloud.example.ru
+	Secret                string // ключ для подписи cookie публичных ссылок
+	SecretGenerated       bool   // CB_SECRET не задан и сгенерирован при запуске (меняется при каждом перезапуске)
+	MailAllowPrivate      bool   // почта: разрешить серверы в локальной сети (и без шифрования — только им)
+	MailExtraPorts        string // почта: дополнительные разрешённые порты через запятую (Proton Mail Bridge: 1143,1025)
+	AllowRegistration     bool
+	DefaultQuotaMB        int64 // 0 — без ограничения
+	MaxVersions           int   // сколько старых версий хранить на файл
+	TrashDays             int   // через сколько дней чистить корзину
+	MaxUploadMB           int64
+	TmpDir                string
 
 	Storage     string // local | s3
 	DataDir     string
@@ -88,12 +88,12 @@ type Config struct {
 
 func Load() Config {
 	c := Config{
-		AuthMode: strings.ToLower(env("CB_AUTH_MODE", "standalone")),
-		SocialNetURL: env("CB_SOCIALNET_URL", ""),
-		SocialNetClientID: env("CB_SOCIALNET_CLIENT_ID", ""),
+		AuthMode:              strings.ToLower(env("CB_AUTH_MODE", "standalone")),
+		SocialNetURL:          env("CB_SOCIALNET_URL", ""),
+		SocialNetClientID:     env("CB_SOCIALNET_CLIENT_ID", ""),
 		SocialNetClientSecret: env("CB_SOCIALNET_CLIENT_SECRET", ""),
-		MessengerURL: env("CB_MESSENGER_URL", ""),
-		RedisURL: env("CB_REDIS_URL", ""), RedisPrefix: env("CB_REDIS_PREFIX", "cloudbox:ratelimit:"),
+		MessengerURL:          env("CB_MESSENGER_URL", ""),
+		RedisURL:              env("CB_REDIS_URL", ""), RedisPrefix: env("CB_REDIS_PREFIX", "cloudbox:ratelimit:"),
 		SMTPHost:          env("CB_SMTP_HOST", ""),
 		SMTPPort:          env("CB_SMTP_PORT", "587"),
 		SMTPUser:          env("CB_SMTP_USER", ""),

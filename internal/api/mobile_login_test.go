@@ -4,37 +4,19 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"github.com/andrk774/cloudbox/internal/auth"
-	"github.com/andrk774/cloudbox/internal/db"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 )
 
 func TestMobileLoginProofReplayAndRevocation(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("isolated database required")
-	}
+	database := isolatedAPIDatabase(t)
 	ctx := context.Background()
-	raw, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer raw.Close()
-	if _, err = raw.Exec(`DROP SCHEMA public CASCADE; CREATE SCHEMA public`); err != nil {
-		t.Fatal(err)
-	}
-	database, err := db.OpenWithMigrations(ctx, dsn, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	var err error
 	if _, err = database.Exec(`INSERT INTO users(id,username,password_hash) VALUES(1,'alice','disabled')`); err != nil {
 		t.Fatal(err)
 	}

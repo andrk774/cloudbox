@@ -8,42 +8,23 @@ import (
 	"encoding/hex"
 	"io"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/andrk774/cloudbox/internal/auth"
-	"github.com/andrk774/cloudbox/internal/db"
 	"github.com/andrk774/cloudbox/internal/files"
 	"github.com/andrk774/cloudbox/internal/storage"
 )
 
 func TestVerifiedZipHTTPAndPinnedVersion(t *testing.T) {
-	dsn := os.Getenv("CLOUDBOX_ARCHIVE_TEST_DB_URL")
-	if dsn == "" {
-		t.Skip("dedicated CLOUDBOX_ARCHIVE_TEST_DB_URL required")
-	}
-	parsed, parseErr := url.Parse(dsn)
-	if parseErr != nil || parsed.Hostname() != "127.0.0.1" || !strings.HasPrefix(parsed.Path, "/cloudbox_archive_test_") {
-		t.Fatal("requires loopback disposable database before applying migrations")
-	}
-	database, err := db.Open(context.Background(), dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
-	var name string
-	if err := database.QueryRow("SELECT current_database()").Scan(&name); err != nil || !strings.HasPrefix(name, "cloudbox_archive_test_") {
-		t.Fatal("requires disposable cloudbox_archive_test_ database")
-	}
+	database := isolatedAPIDatabase(t, "CLOUDBOX_ARCHIVE_TEST_DB_URL")
 	exec := func(query string, args ...any) {
 		t.Helper()
 		if _, err := database.Exec(query, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	exec("TRUNCATE users CASCADE")
 	exec("INSERT INTO users(id,username,password_hash) VALUES(1,'alice','disabled'),(2,'bob','disabled')")
 	store, err := storage.NewLocal(t.TempDir())
 	if err != nil {

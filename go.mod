@@ -1,6 +1,6 @@
 module github.com/andrk774/cloudbox
 
-go 1.27.4
+go 1.27.5
 
 replace golang.org/x/net => github.com/golang/net v0.50.0
 

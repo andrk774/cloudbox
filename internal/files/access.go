@@ -21,10 +21,15 @@ func OwnPerm(uid int64) *Perm { return &Perm{Owner: uid, Write: true} }
 
 // Access определяет, может ли uid работать с узлом id, и от чьего имени.
 func (s *Service) Access(ctx context.Context, uid int64, id string) (*Perm, *Node, error) {
+	return s.access(ctx, s.DB, uid, id)
+}
+
+// access also accepts a transaction so authorization can share a write's snapshot.
+func (s *Service) access(ctx context.Context, q querier, uid int64, id string) (*Perm, *Node, error) {
 	if !ValidID(id) {
 		return nil, nil, ErrNotFound
 	}
-	n, err := scanNode(s.DB.QueryRowContext(ctx, `SELECT `+nodeCols+` FROM nodes WHERE id=$1 AND deleted_at IS NULL`, id))
+	n, err := scanNode(q.QueryRowContext(ctx, `SELECT `+nodeCols+` FROM nodes WHERE id=$1 AND deleted_at IS NULL`, id))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -34,7 +39,7 @@ func (s *Service) Access(ctx context.Context, uid int64, id string) (*Perm, *Nod
 	// Ищем ближайшего предка (или сам узел), расшаренного uid напрямую или через группу.
 	var shareRoot, shareID string
 	var canWrite bool
-	err = s.DB.QueryRowContext(ctx, `
+	err = q.QueryRowContext(ctx, `
 		WITH RECURSIVE a AS (
 			SELECT id, parent_id, 0 AS depth FROM nodes WHERE id=$1
 			UNION ALL SELECT n.id, n.parent_id, a.depth+1 FROM nodes n JOIN a ON n.id=a.parent_id
@@ -51,12 +56,14 @@ func (s *Service) Access(ctx context.Context, uid int64, id string) (*Perm, *Nod
 	}
 	// Права могут быть выданы на нескольких уровнях: берём максимум по всей цепочке.
 	if !canWrite {
-		s.DB.QueryRowContext(ctx, `
+		if err := q.QueryRowContext(ctx, `
 			WITH RECURSIVE a AS (
 				SELECT id, parent_id FROM nodes WHERE id=$1
 				UNION ALL SELECT n.id, n.parent_id FROM nodes n JOIN a ON n.id=a.parent_id
 			) SELECT COALESCE(bool_or(us.can_write), false) FROM a JOIN user_shares us ON us.node_id=a.id
-			WHERE us.user_id=$2 OR us.group_id IN (SELECT group_id FROM group_members WHERE user_id=$2)`, id, uid).Scan(&canWrite)
+			WHERE us.user_id=$2 OR us.group_id IN (SELECT group_id FROM group_members WHERE user_id=$2)`, id, uid).Scan(&canWrite); err != nil {
+			return nil, nil, err
+		}
 	}
 	return &Perm{Owner: n.OwnerID, Write: canWrite, ShareRoot: shareRoot, ShareID: shareID}, n, nil
 }

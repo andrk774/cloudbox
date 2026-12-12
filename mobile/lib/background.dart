@@ -7,19 +7,24 @@ import 'api.dart';
 import 'autoupload.dart';
 import 'storage.dart';
 import 'background_notifications.dart';
+import 'diagnostics.dart';
 
 @pragma('vm:entry-point')
 void uploadDispatcher() {
   Workmanager().executeTask((task, data) async {
     WidgetsFlutterBinding.ensureInitialized();
-    if (task == BackgroundNotifications.task) return BackgroundNotifications.poll();
+    if (task == BackgroundNotifications.task) {
+      try { return await BackgroundNotifications.poll(); }
+      catch (error, stack) { await Diagnostics.capture(error, stack); return false; }
+    }
     final account = await Storage.load();
     if (account == null || !await AutoUpload.enabled()) return true;
     final api = CloudBoxApi(account.server, account.user, account.password);
     try {
       final result = await AutoUpload.run(api, background: true);
       return result.failed == 0;
-    } catch (_) {
+    } catch (error, stack) {
+      await Diagnostics.capture(error, stack);
       return false;
     } finally {
       api.close();

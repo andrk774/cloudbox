@@ -1,0 +1,39 @@
+Mango Docs frontend contract and verification
+
+Entrypoints: /docs/index.html and /docs/editor.html?id=<file UUID>.
+No external CSS, fonts, tracking, or frontend package dependencies.
+The editor API script is supplied by the backend; engine branding is unchanged.
+
+Existing CloudBox auth, me, file list/upload/folder/rename/move/copy/trash,
+restore, versions, favorites, user shares, directory and public shares are reused.
+Files upload as raw bodies, not multipart. Permissions are enforced on the backend;
+UI hiding is additional convenience only. E2E files never enter the server editor.
+
+Search is explicitly scoped to the current section's loaded entries. Recent is the
+backend's recent-files list. Templates currently mean blank DOCX/XLSX/PPTX only.
+Grid cards are format illustrations, not falsely represented rendered previews.
+Public links grant viewing/downloading; account shares control editing separately.
+
+Status.enabled represents engine health. Declared formats still allow creating
+blank files while the engine is unavailable; the UI then remains in the library.
+
+Saving: browser dirty != durable storage. onDocumentStateChange(false) displays
+accepted only. Old poll state=saved without version advancement never clears dirty.
+Explicit save response saved is accepted only when there are no later browser
+edits and the browser engine is no longer dirty. Revocation destroys the editor.
+Before leaving with unconfirmed changes, a browser confirmation is required.
+On explicit exit, destroyEditor then DELETE session; backend final callback grace
+must continue to enforce actual ACL and lock/version integrity.
+
+scripts/qa-docs-ui-mock.cjs: mocked API/engine contract test, passed Chrome 360/768/1440,
+list/grid, search, language, theme, version dialog, stale-save handling,
+confirmed new version, revocation, no JS exceptions. This is NOT a real office
+engine or actual storage integration pass.
+
+Actual backend test script: scripts/qa-docs-ui-real.cjs, localhost:18081 only.
+Its evidence is written to artifacts/ui-real-report.json and screenshots.
+Do not interpret the existence of this test script as a passing test result.
+
+Shared-folder list responses carry shared_by and can_write on the envelope.
+Missing child owner/write flags inherit these values for display and actions.
+The contract smoke covers this case; server authorization remains authoritative.

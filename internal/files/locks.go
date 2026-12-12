@@ -35,26 +35,76 @@ func (s *Service) GetLock(ctx context.Context, nodeID string) string {
 
 // Lock ставит или продлевает блокировку. Возвращает текущую чужую блокировку при конфликте.
 func (s *Service) Lock(ctx context.Context, nodeID, lockID, oldLock string) (string, error) {
-	cur := s.GetLock(ctx, nodeID)
+	return s.LockFor(ctx, nodeID, lockID, oldLock, LockTTL)
+}
+
+// LockFor lets short-lived editor leases use a smaller TTL. All writers and
+// lockers serialize through the node row, including the absent-lock case.
+func (s *Service) LockFor(ctx context.Context, nodeID, lockID, oldLock string, ttl time.Duration) (string, error) {
+	if !ValidID(nodeID) || lockID == "" || ttl <= 0 || ttl > LockTTL {
+		return "", ErrLocked
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	cur, err := lockStateForUpdate(ctx, tx, nodeID)
+	if err != nil {
+		return "", err
+	}
 	if cur != "" && cur != lockID && cur != oldLock {
 		return cur, ErrLocked
 	}
 	if oldLock != "" && cur != oldLock {
 		return cur, ErrLocked
 	}
-	_, err := s.DB.ExecContext(ctx, `INSERT INTO wopi_locks (node_id, lock_id, expires_at) VALUES ($1,$2,$3)
+	_, err = tx.ExecContext(ctx, `INSERT INTO wopi_locks (node_id, lock_id, expires_at) VALUES ($1,$2,$3)
 		ON CONFLICT (node_id) DO UPDATE SET lock_id=EXCLUDED.lock_id, expires_at=EXCLUDED.expires_at`,
-		nodeID, lockID, time.Now().Add(LockTTL))
-	return "", err
+		nodeID, lockID, time.Now().Add(ttl))
+	if err != nil {
+		return "", err
+	}
+	return "", tx.Commit()
 }
 
 func (s *Service) Unlock(ctx context.Context, nodeID, lockID string) (string, error) {
-	cur := s.GetLock(ctx, nodeID)
+	if !ValidID(nodeID) || lockID == "" {
+		return "", ErrLocked
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	cur, err := lockStateForUpdate(ctx, tx, nodeID)
+	if err != nil {
+		return "", err
+	}
 	if cur != lockID {
 		return cur, ErrLocked
 	}
-	_, err := s.DB.ExecContext(ctx, `DELETE FROM wopi_locks WHERE node_id=$1`, nodeID)
-	return "", err
+	_, err = tx.ExecContext(ctx, `DELETE FROM wopi_locks WHERE node_id=$1`, nodeID)
+	if err != nil {
+		return "", err
+	}
+	return "", tx.Commit()
+}
+
+func lockStateForUpdate(ctx context.Context, tx *sql.Tx, nodeID string) (string, error) {
+	var id string
+	if err := tx.QueryRowContext(ctx, `SELECT id::text FROM nodes WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, nodeID).Scan(&id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		return "", err
+	}
+	var cur string
+	err := tx.QueryRowContext(ctx, `SELECT lock_id FROM wopi_locks WHERE node_id=$1 AND expires_at > now()`, nodeID).Scan(&cur)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return cur, err
 }
 
 // ---------- дерево для клиента синхронизации ----------
