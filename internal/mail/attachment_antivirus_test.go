@@ -144,3 +144,61 @@ func TestIncomingAttachmentScanBeforeRelease(t *testing.T) {
 		})
 	}
 }
+
+func TestMessageScansHTMLAndInlineImagesBeforeRelease(t *testing.T) {
+	for _, tc := range []struct {
+		name, html, image string
+		want              error
+	}{
+		{"clean", "stream: OK\x00", "stream: OK\x00", nil},
+		{"html-blocked", "stream: Harmless-Test-Verdict FOUND\x00", "", antivirus.ErrRejected},
+		{"image-blocked", "stream: OK\x00", "stream: Harmless-Test-Verdict FOUND\x00", antivirus.ErrRejected},
+		{"image-incomplete", "stream: OK\x00", "stream: OK", antivirus.ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, a, srv := setup(t)
+			if err := srv.Deliver("INBOX", nil, []byte(legacyMsg)); err != nil {
+				t.Fatal(err)
+			}
+			page, err := s.Messages(context.Background(), a, "INBOX", 0, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			replies := []string{tc.html}
+			if tc.image != "" {
+				replies = append(replies, tc.image)
+			}
+			got := mailScanDaemon(t, replies...)
+			message, err := s.Message(context.Background(), a, "INBOX", page.Messages[0].UID)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("got %v want %v", err, tc.want)
+			}
+			if tc.want != nil && message != nil {
+				t.Fatal("partially checked mail exposed")
+			}
+			if tc.want == nil && (message == nil || len(message.Inline) != 1 || len(message.Attachments) != 1) {
+				t.Fatal("clean message changed")
+			}
+			for i := range replies {
+				select {
+				case b := <-got:
+					if i == 0 && !strings.Contains(string(b), "cid:pic1") {
+						t.Fatal("HTML was not scanned")
+					}
+					if i == 1 && !bytes.Equal(b, []byte{137, 80, 78, 71, 13, 10, 26, 10}) {
+						t.Fatal("inline image not MIME-decoded before scan")
+					}
+				case <-time.After(time.Second):
+					t.Fatal("scan missing")
+				}
+			}
+			after, err := s.Messages(context.Background(), a, "INBOX", 0, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Messages[0].Seen != (tc.want == nil) {
+				t.Fatal("rejected message marked read")
+			}
+		})
+	}
+}

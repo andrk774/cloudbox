@@ -375,7 +375,7 @@ func (s *Service) Message(ctx context.Context, a *Account, folder string, uid ui
 		if err != nil {
 			return err
 		}
-		if out, err = Parse(body); err != nil {
+		if out, err = ParseForDisplay(ctx, body); err != nil {
 			return err
 		}
 		out.UID, out.Folder = uid, folder
