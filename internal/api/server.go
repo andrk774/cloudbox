@@ -150,6 +150,7 @@ func (s *Server) Handler() http.Handler {
 	h("POST /api/files/{id}/copy", s.need(s.copyFile))
 	h("DELETE /api/files/{id}", s.need(s.trashFile))
 	h("GET /api/files/{id}/versions", s.need(s.versions))
+	h("GET /api/files/{id}/compare", s.need(s.compareVersions))
 	h("POST /api/files/{id}/versions/{vid}/restore", s.need(s.restoreVersion))
 	h("GET /api/files/{id}/access", s.need(s.fileAccess))
 	h("PUT /api/files/{id}/favorite", s.need(s.setFavorite(true)))
