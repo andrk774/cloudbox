@@ -90,7 +90,18 @@ window.CloudReportForm = (() => {
       const a={title,text},panel=h('fieldset',{class:'cw-report-item'},h('legend',null,'Текстовое приложение'),h('label',null,'Название приложения',title),h('label',null,'Текст приложения',text),h('button',{type:'button',class:'btn',onclick:()=>{appendices.splice(appendices.indexOf(a),1);panel.remove();}},'Удалить приложение'));
       appendices.push(a);appList.append(panel);
     }},'Добавить приложение'));
-    const output=group('7. Сохранение',true);
+    const objects=group('7. Таблицы, рисунки и формулы');
+    const tables=field(objects,'tableTitles','Подписи таблиц — по одной на строке, в порядке документа',{multiline:true,maxlength:100000});
+    const figures=field(objects,'figureTitles','Подписи рисунков — по одной на строке, в порядке документа',{multiline:true,maxlength:100000});
+    const headerRows=field(objects,'headerRows','Повторять первые строки заголовка таблиц',{type:'number',min:0,max:10,value:1});
+    const formulas=h('input',{type:'checkbox'});objects.append(h('label',null,formulas,'Нумеровать отдельные формулы Word (OMML)'));
+    objects.append(h('p',{class:'hint'},'Подписи вводите без номера. Если заполняете список, укажите подпись для каждого объекта этого вида и удалите прежние подписи из основной части. Каждый рисунок и формула должны быть отдельным абзацем. Объединённые ячейки сохраняются. Переносы и подписи «Продолжение таблицы» проверьте перед печатью.'));
+    const books=group('8. Несколько книг');
+    const bookTitles=field(books,'bookTitles','Названия всех книг — по одному на строке',{multiline:true,maxlength:6020});
+    const bookNumber=field(books,'bookNumber','Номер создаваемой книги',{type:'number',min:1,max:20,value:1});
+    const starts={};for(const [key,label] of [['first_page','Первый номер страницы'],['first_section','Первый номер раздела'],['first_table','Первый номер таблицы'],['first_figure','Первый номер рисунка'],['first_formula','Первый номер формулы']])starts[key]=field(books,key,label,{type:'number',min:1,max:99999,value:1});
+    books.append(h('p',{class:'hint'},'Оставьте названия пустыми для одного отчёта. Каждая книга создаётся из своего DOCX. Укажите одинаковый список книг и общие реквизиты. После разбивки предыдущих книг на страницы задайте продолжение нумерации. В содержание первой книги войдут названия остальных книг.'));
+    const output=group('9. Сохранение',true);
     const name=field(output,'copyName','Имя копии отчёта',{required:true,maxlength:240,value:node.name.replace(/\.docx$/i,'')+' — отчёт НИР.docx'});
     output.append(h('button',{type:'submit',class:'btn primary'},'Собрать отчёт НИР'));
     function definitions(value) {
@@ -106,6 +117,10 @@ window.CloudReportForm = (() => {
         report.terms=definitions(report.terms);report.abbreviations=definitions(report.abbreviations);
         report.sources=sources.map(s=>Object.fromEntries(Object.entries(s).filter(([k,c])=>!['panel','legend'].includes(k)&&!c.disabled).map(([k,c])=>[k,k==='year'?Number(c.value):c.value.trim()])));
         report.appendices=appendices.map(a=>({title:a.title.value.trim(),text:a.text.value.trim()}));
+        const lines=value=>value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+        if(tables.value.trim()||figures.value.trim()||formulas.checked)report.objects={tables:lines(tables.value),figures:lines(figures.value),table_header_rows:Number(headerRows.value),number_formulas:formulas.checked};
+        if(bookTitles.value.trim())report.book={number:Number(bookNumber.value),titles:lines(bookTitles.value),...Object.fromEntries(Object.entries(starts).map(([k,c])=>[k,Number(c.value)]))};
+        for(const key of ['tableTitles','figureTitles','headerRows','bookTitles','bookNumber',...Object.keys(starts)])delete report[key];
         fieldset.disabled=true;result.textContent='Собираю отчёт…';
         const data=await api('POST','/api/files/'+node.id+'/format',{version:full.version_id,name:name.value,report});
         result.replaceChildren(h('p',null,'Отчёт сохранён. Исходный файл не изменён.'),h('a',{href:'/api/files/'+data.file.id+'/content'},'Скачать '+data.file.name),h('h4',null,'Перед печатью'),h('ul',null,...(data.review?.manual_review||[]).map(s=>h('li',null,s))));

@@ -33,7 +33,7 @@ jobs:
       - name: Системные утилиты (миниатюры, PDF, резервное восстановление)
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg poppler-utils postgresql-common
+          sudo apt-get install -y ffmpeg poppler-utils postgresql-common python3-yaml python3-jsonschema
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get install -y postgresql-client-16
           echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
@@ -43,6 +43,10 @@ jobs:
           psql --version | grep -E 'PostgreSQL\) 16\.'
       - name: go vet
         run: go vet ./...
+      - name: Report API examples and browser syntax
+        run: |
+          python3 scripts/check-report-contract.py
+          node --check web/static/report-format.js
       - name: Unit-тесты
         env:
           TEST_DATABASE_URL: postgres://cloudbox:cloudbox@127.0.0.1:5432/cloudbox?sslmode=disable
