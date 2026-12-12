@@ -1,6 +1,7 @@
 package api
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -73,4 +74,46 @@ func TestDocumentFormatCopyAndAccess(t *testing.T) {
 	v["version"] = "11111111-1111-4111-8111-111111111111"
 	v["name"] = "stale.docx"
 	request(1, 409)
+	// The report mode shares the same authorization, version check and copy-only
+	// storage path, without requiring a provider or rewriting the source.
+	var source bytes.Buffer
+	z, _ := zip.NewReader(bytes.NewReader(original), int64(len(original)))
+	zw := zip.NewWriter(&source)
+	for _, f := range z.File {
+		if f.Name != "word/document.xml" {
+			if err := zw.Copy(f); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		entry, _ := zw.Create(f.Name)
+		_, _ = io.WriteString(entry, `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Основная часть исследования [1].</w:t></w:r></w:p><w:sectPr/></w:body></w:document>`)
+	}
+	if e = zw.Close(); e != nil {
+		t.Fatal(e)
+	}
+	n, e = s.Files.Write(t.Context(), 1, nil, "main-body.docx", bytes.NewReader(source.Bytes()))
+	if e != nil {
+		t.Fatal(e)
+	}
+	v = map[string]any{"version": *n.VersionID, "name": "report.docx", "report": docformat.Report{
+		Organization: "Центр исследований", Abbreviation: "ЦИ", UDC: "004", Approver: "Директор Иванов", Supervisor: "Петров", Topic: "Хранение данных", Title: "Результаты", Kind: "final", City: "Москва", Year: 2026,
+		Authors: []docformat.Author{{Role: "Руководитель НИР", Name: "П. П. Петров", Sections: "все разделы"}}, Keywords: []string{"данные", "хранение", "сеть", "системы", "анализ"}, Abstract: "Исследовано хранение.", Introduction: "Введение.", Conclusion: "Работа выполнена.", Sources: []docformat.Source{{Kind: "book", Title: "Данные", City: "Москва", Publisher: "ЦИ", Year: 2025}},
+	}}
+	request(2, 404)
+	result = request(1, 201)
+	var review docformat.ReportReview
+	if e = json.Unmarshal(result["review"], &review); e != nil || review.Standard != "ГОСТ 7.32-2017" || len(review.Manual) == 0 {
+		t.Fatal("missing report review", e)
+	}
+	request(1, 409)
+	reader, unchanged, e := s.Files.Open(t.Context(), 1, n.ID, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	content, e := io.ReadAll(reader)
+	reader.Close()
+	if e != nil || !bytes.Equal(content, source.Bytes()) || *unchanged.VersionID != *n.VersionID {
+		t.Fatal("report changed its source")
+	}
 }
