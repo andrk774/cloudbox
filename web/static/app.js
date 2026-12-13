@@ -341,10 +341,33 @@ function renderApp() {
   Talk.setUnread(state.usage.talk_unread);
 }
 
+async function duplicateReport(offset=0) {
+  const en=document.documentElement.lang==='en';
+  const tr=(ru,english)=>en?english:ru;
+  try {
+    const {items,more}=await api('GET','/api/duplicates?offset='+offset);
+    const body=h('div',null,h('p',null,tr('Сравниваются текущие версии ваших непустых файлов без сквозного шифрования. Ничего не удаляется.','Checks your current, nonempty files without end-to-end encryption. Nothing is deleted.')));
+    const m=modal({title:tr('Одинаковые файлы','Duplicate files'),body});
+    if(!items.length)body.append(h('p',null,tr('Совпадений нет','No matches')));
+    let group;
+    for(const f of items){
+      if(group!==f.group){
+        group=f.group;
+        body.append(h('h3',null,tr('Группа ','Group ')+group+' · '+f.copies+' × '+fmtSize(f.size)));
+      }
+      body.append(h('p',null,h('a',{href:'#/file/'+f.id,onclick:m.close},f.name)));
+    }
+    const page=(label,n)=>h('button',{class:'btn',onclick:()=>{m.close();duplicateReport(n)}},label);
+    if(offset)body.append(page(tr('Назад','Previous'),offset-100));
+    if(more)body.append(page(tr('Далее','Next'),offset+100));
+  } catch(e){report(e)}
+}
+
 function renderQuota() {
   const u = state.usage; if (!u) return;
   const pct = u.quota_bytes > 0 ? Math.min(100, u.used_bytes / u.quota_bytes * 100) : 0;
   els.quota.replaceChildren(...[
+    h('button',{class:'btn',onclick:()=>duplicateReport()},document.documentElement.lang==='en'?'Find duplicates':'Найти копии'),
     h('div', null, 'Занято ', fmtSize(u.used_bytes), u.quota_bytes > 0 ? ' из ' + fmtSize(u.quota_bytes) : ''),
     u.quota_bytes > 0 ? h('div', { class: 'bar' + (pct > 90 ? ' warn' : '') }, h('div', { style: `width:${pct}%` })) : null].filter(Boolean));
 }

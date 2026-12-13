@@ -26,6 +26,7 @@ import (
 )
 
 type Settings struct {
+	DisableDuplicates  bool    `json:"disable_duplicates"`
 	DisableComparison  bool    `json:"disable_comparison"`
 	Mode               string  `json:"mode"`
 	Enabled            bool    `json:"enabled"`
