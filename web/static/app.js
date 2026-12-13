@@ -919,7 +919,26 @@ async function detComments(n, pane) {
 
 async function detVersions(n, pane) {
   const vs = await api('GET', `/api/files/${n.id}/versions`);
-  pane.replaceChildren(h('div', { class: 'hint' }, 'При каждой перезаписи файла сохраняется предыдущая версия.'),
+  const comparison=h('section',{'aria-live':'polite'});
+  if(!n.e2e&&vs.length>=2){
+    const selectVersion=label=>h('select',{'aria-label':label},vs.map(v=>h('option',{value:v.id},fmtDate(v.created_at)+' · '+v.sha256.slice(0,8))));
+    const from=selectVersion('Было'),to=selectVersion('Стало'),out=h('div');
+    from.value=vs.find(v=>!v.current).id;to.value=(vs.find(v=>v.current)||vs[0]).id;
+    const run=h('button',{class:'btn',type:'button'},'Сравнить текст');
+    run.onclick=async()=>{
+      if(from.value===to.value){out.textContent='Выберите разные версии';return;}
+      run.disabled=from.disabled=to.disabled=true;out.textContent='Сравниваем…';
+      try{
+        const result=await api('GET',`/api/files/${n.id}/compare?from=${from.value}&to=${to.value}`);
+        out.replaceChildren(h('p',null,result.changes.length?'Изменённые строки':'В извлечённом тексте различий нет'));
+        if(result.partial)out.append(h('p',{class:'hint'},'Текст мог быть извлечён частично. Сверьте оригиналы.'));
+        for(const c of result.changes)out.append(h('p',{style:'white-space:pre-wrap;overflow-wrap:anywhere'},h('strong',null,(c.kind==='removed'?'− Было ':'+ Стало ')+c.line+' · '),c.text));
+      }catch(e){out.textContent=e.message;}finally{run.disabled=from.disabled=to.disabled=false;}
+    };
+    for(const select of [from,to])select.onchange=()=>out.replaceChildren();
+    comparison.append(h('h3',null,'Сравнение версий'),h('p',{class:'hint'},'Локальное сравнение текста. Форматирование и подписи сверяйте по оригиналам.'),h('label',null,'Было ',from),h('label',null,'Стало ',to),run,out);
+  }
+  pane.replaceChildren(comparison,h('div', { class: 'hint' }, 'При каждой перезаписи файла сохраняется предыдущая версия.'),
     ...vs.map(v => h('div', { class: 'list-row' },
       h('div', { class: 'grow' }, fmtDate(v.created_at), v.current ? h('span', { class: 'badge cur' }, 'текущая') : null,
         h('div', { class: 'sub' }, fmtSize(v.size) + ' · sha256 ' + v.sha256.slice(0, 12))),
