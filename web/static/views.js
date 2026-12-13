@@ -504,6 +504,46 @@ function uaName(ua) {
 }
 
 // ---------- администрирование ----------
+async function cloudChecks(mango,read){
+  const [auth,ai]=await Promise.allSettled([read('GET','/api/auth/status'),read('GET','/api/admin/ai')]);
+  const a=auth.value,d=ai.value,s=d?.settings,unknown='Не удалось прочитать параметры';
+  const login=mango?'Mango ID':'Вход по паролю';
+  const model=!s?unknown:s.mode==='off'?'Модель выключена':!s.model||!d.key_set?'Проверьте ключ и модель':s.mode==='gateway'?'Настроен шлюз Mango AI':'Настроено прямое подключение';
+  return [
+    [login,!a?unknown:(mango?a.mango_id:a.password_login)?'Включён':'Отключён. Проверьте конфигурацию сервера.'],
+    ['Восстановление пароля',!a?unknown:a.password_recovery?'Включено':'Отключено'],
+    ['Работа с файлами',!s?unknown:[
+      s.disable_comparison?'Сравнение версий выключено':'Сравнение версий включено',
+      s.disable_duplicates?'Поиск копий выключен':'Поиск копий включён'
+    ].join(' · ')],
+    ['Текстовая модель',model]
+  ];
+}
+
+function cloudSetup(){
+  const result=h('div',{'aria-live':'polite'});
+  let current=0;
+  async function start(mango){
+    const id=++current;
+    result.replaceChildren(h('p',null,'Читаем параметры…'));
+    const rows=await cloudChecks(mango,api);
+    if(id!==current)return;
+    function show(i){
+      const summary=i===rows.length;
+      result.replaceChildren(h('h3',null,(mango?'С Mango':'Без Mango')+' · '+(summary?'Сводка':(i+1)+' / '+rows.length)));
+      for(const [name,text] of summary?rows:[rows[i]])result.append(h('strong',null,name),h('p',null,text));
+      if(i)result.append(h('button',{class:'btn',onclick:()=>show(i-1)},'Назад'));
+      if(!summary)result.append(h('button',{class:'btn',onclick:()=>show(i+1)},i===rows.length-1?'Сводка':'Далее'));
+      if(i>=2)result.append(h('a',{class:'btn',href:'#/settings'},'Настройки файлов и ИИ'));
+    }
+    show(0);
+  }
+  return h('section',{class:'card',style:'max-width:900px'},h('h2',null,'Быстрая настройка CloudBox'),
+    h('p',null,'Проверка читает сохранённые параметры. Способ входа не меняется, письма и запросы модели не отправляются.'),
+    h('button',{class:'btn',onclick:()=>start(false)},'Без Mango'),
+    h('button',{class:'btn',onclick:()=>start(true)},'С Mango'),result);
+}
+
 async function viewAdmin() {
   setCrumbs([{ label: 'Администрирование' }]);
   const [users, groups] = await Promise.all([api('GET', '/api/admin/users'), api('GET', '/api/admin/groups')]);
@@ -514,6 +554,7 @@ async function viewAdmin() {
   const gb = b => b > 0 ? (b / 1073741824).toFixed(b % 1073741824 ? 1 : 0) + ' ГБ' : '∞';
   const gname = h('input', { type: 'text', placeholder: 'Название группы' });
   els.content.replaceChildren(
+    cloudSetup(),
     h('div', { class: 'card', style: 'max-width:900px' }, h('h2', null, 'Проверка файлов'), h('a', { href: 'https://id.mangoecosystem.ru/admin/mango-ecosystem/console/mango/admin/antivirus', target: '_blank', rel: 'noopener noreferrer', class: 'btn' }, 'Управление ClamAV')),
     h('div', { class: 'card', style: 'max-width:900px' }, h('h2', null, 'Новый пользователь'),
       h('div', { class: 'row' },
