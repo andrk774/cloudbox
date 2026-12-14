@@ -132,11 +132,10 @@ func cmdAuditUploads(ctx context.Context, cfg config.Config, args []string) erro
 	if err != nil {
 		return err
 	}
-	addr := os.Getenv("MANGO_ANTIVIRUS_ADDR")
-	if addr == "" {
-		addr = "mango-antivirus:3310"
+	scanner, err := antivirus.CurrentClient()
+	if err != nil {
+		return err
 	}
-	scanner := antivirus.Client{Address: addr, Timeout: 45 * time.Second, Limit: antivirus.MaxBytes}
 	more := len(versions) > *limit
 	if more {
 		versions = versions[:*limit]
