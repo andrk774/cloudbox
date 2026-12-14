@@ -11,6 +11,7 @@ type ReportObjects struct {
 	Tables          []string `json:"tables"`
 	Figures         []string `json:"figures"`
 	TableHeaderRows int      `json:"table_header_rows"`
+	TableBreakRows  [][]int  `json:"table_break_rows,omitempty"`
 	NumberFormulas  bool     `json:"number_formulas"`
 }
 
@@ -30,6 +31,18 @@ func (r Report) validateAdvanced() error {
 	if o := r.Objects; o != nil {
 		if o.TableHeaderRows < 0 || o.TableHeaderRows > 10 {
 			return errors.New("число строк заголовка таблицы: от 0 до 10")
+		}
+		if len(o.TableBreakRows) > 0 && len(o.TableBreakRows) != len(o.Tables) {
+			return errors.New("для переносов укажите подписи и список строк для каждой таблицы")
+		}
+		for _, breaks := range o.TableBreakRows {
+			previous := o.TableHeaderRows
+			for _, after := range breaks {
+				if after <= previous {
+					return errors.New("строки переноса должны возрастать и находиться после заголовка таблицы")
+				}
+				previous = after
+			}
 		}
 		for _, titles := range [][]string{o.Tables, o.Figures} {
 			if len(titles) > 200 {
@@ -217,6 +230,10 @@ func formatReportObjects(data []byte, r Report, review *ReportReview) ([]byte, e
 	if len(formulas) > 0 {
 		review.Applied = append(review.Applied, "Нумерация отдельных формул OMML справа; исходные выражения сохранены")
 	}
-	review.Manual = append(review.Manual, "Проверьте ссылки на объекты, пояснения символов, переносы широких формул и таблиц; над продолжением таблицы нужна подпись с её номером")
-	return applyEdits(data, edits)
+	review.Manual = append(review.Manual, "Проверьте ссылки на объекты, пояснения символов, переносы широких формул и таблиц. Указанные строки переноса не гарантируют, что каждая часть таблицы поместится на одну страницу")
+	formatted, err := applyEdits(data, edits)
+	if err != nil {
+		return nil, err
+	}
+	return splitReportTables(formatted, o, firstTable, review)
 }

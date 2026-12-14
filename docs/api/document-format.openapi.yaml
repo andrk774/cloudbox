@@ -457,13 +457,30 @@ components:
           type: integer
           minimum: 0
           maximum: 10
+        table_break_rows:
+          type: [array, 'null']
+          maxItems: 200
+          items:
+            type: [array, 'null']
+            uniqueItems: true
+            items:
+              type: integer
+              minimum: 1
+          examples: [[[12, 24], []]]
+          description: Optional entry per captioned top-level table, in document order. Empty/null inner entries
+            leave that table intact. Each number splits AFTER that one-based source row, counting header rows.
+            Numbers must increase, exceed table_header_rows and precede the final row. Continuations start on
+            a new page with the same table number and repeated headers. Vertical merges crossing a split or
+            header/body boundary are rejected. Floating tables, row wrappers and repeated headers containing
+            fields, bookmarks, objects or tracked changes require author preparation. Repeated content is bounded
+            by the 32 MiB document XML limit. This does not automatically choose pagination or guarantee page fit.
         number_formulas:
           type: boolean
       required: []
       description: Optional captions in order of all top-level tables / standalone figure paragraphs. Lists must match
         the corresponding object count. Existing captions must be moved into the form. OMML numbering only for separate
-        formula paragraphs; merged cells and image files are preserved. Table continuation captions and wide objects
-        require review.
+        formula paragraphs; merged cells and image files are preserved. Optional table_break_rows inserts
+        author-selected continuation captions. Page fit, automatic overflow and wide objects require review.
     ReportBook:
       type: object
       properties:
