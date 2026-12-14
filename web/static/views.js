@@ -544,6 +544,55 @@ function cloudSetup(){
     h('button',{class:'btn',onclick:()=>start(true)},'С Mango'),result);
 }
 
+function antivirusCard() {
+  const card=h('section',{class:'card',style:'max-width:900px;overflow-wrap:anywhere'});
+  const form=h('form'), title=h('h2',null,'Проверка файлов · ClamAV');
+  const note=h('p',{role:'status',class:'hint'},'Загружаем настройки…');
+  card.append(title,form,note);
+  async function load() {
+    form.replaceChildren();
+    try {
+      const state=await api('GET','/api/admin/antivirus');
+      const select=h('select',{style:'max-width:100%'});
+      const timeout=h('input',{type:'number',min:'5',max:'180',step:'1',required:true,value:state.timeout});
+      const check=h('button',{type:'button',class:'btn'},'Проверить подключение');
+      const save=h('button',{type:'submit',class:'btn primary'},'Проверить и сохранить');
+      if(state.shared){
+        form.append(h('p',null,'Общая служба Mango'),h('a',{class:'btn',href:'https://id.mangoecosystem.ru/admin/mango-ecosystem/console/mango/admin/antivirus',target:'_blank',rel:'noopener noreferrer'},'Управление ClamAV'));
+      } else {
+        for(const target of state.targets)select.append(h('option',{value:target},target));
+        select.value=state.target;
+        form.append(h('p',null,'Свой сканер · адреса разрешены владельцем сервера'),
+          h('div',{class:'row'},h('label',null,'Адрес сканера ',select),h('label',null,'Время ожидания, с ',timeout)));
+      }
+      const row=h('div',{class:'row',style:'margin-top:12px'},check);
+      if(!state.shared)row.append(save);
+      form.append(row);
+      note.textContent=state.disabled?'Проверка отключена в конфигурации сервера.':state.invalid?'Настройки недействительны. Выберите доступный сканер.':'Если проверка не завершена, загрузка не публикуется.';
+      if(state.disabled){check.disabled=save.disabled=true}
+      async function submit(persist) {
+        if(!form.reportValidity()||check.disabled)return;
+        const body=state.shared?{}:{target:select.value,timeout:Number(timeout.value)};
+        note.textContent='Проверяем тестовый файл…';
+        check.disabled=save.disabled=select.disabled=timeout.disabled=true;
+        try {
+          await api(persist?'PUT':'POST','/api/admin/antivirus'+(persist?'':'/test'),body);
+          note.textContent=persist?'Проверка пройдена. Настройки сохранены.':'ClamAV проверил тестовый файл.';
+        }catch(e){note.textContent=e.message}
+        finally{check.disabled=save.disabled=select.disabled=timeout.disabled=false}
+      }
+      form.oninput=()=>{note.textContent='Изменения не сохранены.'};
+      form.onsubmit=e=>{e.preventDefault();submit(true)};
+      check.onclick=()=>submit(false);
+    } catch(e) {
+      note.textContent='Не удалось загрузить настройки антивируса.';
+      form.append(h('button',{type:'button',class:'btn',onclick:load},'Повторить'));
+    }
+  }
+  load();
+  return card;
+}
+
 async function viewAdmin() {
   setCrumbs([{ label: 'Администрирование' }]);
   const [users, groups] = await Promise.all([api('GET', '/api/admin/users'), api('GET', '/api/admin/groups')]);
@@ -554,8 +603,8 @@ async function viewAdmin() {
   const gb = b => b > 0 ? (b / 1073741824).toFixed(b % 1073741824 ? 1 : 0) + ' ГБ' : '∞';
   const gname = h('input', { type: 'text', placeholder: 'Название группы' });
   els.content.replaceChildren(
+    antivirusCard(),
     cloudSetup(),
-    h('div', { class: 'card', style: 'max-width:900px' }, h('h2', null, 'Проверка файлов'), h('a', { href: 'https://id.mangoecosystem.ru/admin/mango-ecosystem/console/mango/admin/antivirus', target: '_blank', rel: 'noopener noreferrer', class: 'btn' }, 'Управление ClamAV')),
     h('div', { class: 'card', style: 'max-width:900px' }, h('h2', null, 'Новый пользователь'),
       h('div', { class: 'row' },
         h('div', null, h('label', null, 'Имя'), name), h('div', null, h('label', null, 'Пароль'), pw),

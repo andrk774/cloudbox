@@ -1,0 +1,31 @@
+# Optional standalone scanner. No Mango ID or ecosystem service is required.
+services:
+  app:
+    environment:
+      MANGO_ANTIVIRUS_ADDR: cloudbox-clamav:3310
+      MANGO_ANTIVIRUS_MODE: required
+    networks:
+      - default
+      - cloudbox-scan
+  cloudbox-clamav:
+    image: clamav/clamav:1.5@sha256:cc5dfc094ba3afcec914ce00a860e9263d24ac6625131fc69c943cdd2bae5f56
+    restart: unless-stopped
+    mem_limit: 3g
+    pids_limit: 128
+    security_opt: ["no-new-privileges:true"]
+    networks: [cloudbox-scan, clam-updates]
+    volumes:
+      - cloudbox-signatures:/var/lib/clamav
+      - ./clamav/clamd.conf:/etc/clamav/clamd.conf:ro
+      - ./clamav/freshclam.conf:/etc/clamav/freshclam.conf:ro
+    healthcheck:
+      test: ["CMD", "clamdscan", "--ping", "3"]
+      timeout: 10s
+      interval: 30s
+      start_period: 180s
+networks:
+  cloudbox-scan:
+    internal: true
+  clam-updates: {}
+volumes:
+  cloudbox-signatures: {}
