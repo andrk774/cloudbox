@@ -553,7 +553,21 @@ async function viewAdmin() {
   const adm = h('input', { type: 'checkbox' });
   const gb = b => b > 0 ? (b / 1073741824).toFixed(b % 1073741824 ? 1 : 0) + ' ГБ' : '∞';
   const gname = h('input', { type: 'text', placeholder: 'Название группы' });
+  const used = users.reduce((sum, u) => sum + Number(u.used_bytes || 0), 0);
+  const limited = users.filter(u => u.quota_bytes > 0);
+  const nearLimit = limited.filter(u => u.used_bytes >= u.quota_bytes * .9);
+  const metric = (label, value) => h('div', null, h('span', null, label), h('strong', null, String(value)));
   els.content.replaceChildren(
+    h('mango-projects', { current: 'cloud' }),
+    h('section', { class: 'cloud-summary', 'aria-label': 'Хранилище' },
+      metric('Пользователи', users.length), metric('Группы', groups.length),
+      metric('Занято файлами', fmtSize(used)), metric('Квота от 90%', nearLimit.length)),
+    limited.length ? h('div', { class: 'card cloud-usage' }, h('h2', null, 'Загрузка квот'),
+      limited.sort((a,b) => b.used_bytes/b.quota_bytes - a.used_bytes/a.quota_bytes).slice(0,5).map(u => {
+        const percent = Math.floor(100 * u.used_bytes / u.quota_bytes);
+        return h('div', null, h('span', null, u.username),
+          h('progress', { value: Math.min(100,percent), max: 100, 'aria-label': u.username }), h('strong', null, percent + '%'));
+      })) : null,
     cloudSetup(),
     h('div', { class: 'card', style: 'max-width:900px' }, h('h2', null, 'Проверка файлов'), h('a', { href: 'https://id.mangoecosystem.ru/admin/mango-ecosystem/console/mango/admin/antivirus', target: '_blank', rel: 'noopener noreferrer', class: 'btn' }, 'Управление ClamAV')),
     h('div', { class: 'card', style: 'max-width:900px' }, h('h2', null, 'Новый пользователь'),

@@ -1,0 +1,96 @@
+/* The host is the scope. Removing the admin view restores the user theme. */
+html:has(mango-projects){
+  --mp-bg:#f2f2fa;--mp-panel:#ffffffef;--mp-ink:#1e2137;--mp-muted:#626881;--mp-line:#23244c1c;
+  --mp-accent:#6450d0;--mp-navy:#221953;--mp-soft:color-mix(in srgb,var(--mp-accent) 11%,var(--mp-panel));
+  --mp-wash:radial-gradient(ellipse at 0 0,color-mix(in srgb,var(--mp-accent) 19%,transparent),transparent 62%),radial-gradient(ellipse at 100% 32%,#a6dfca25,transparent 50%),var(--mp-bg);
+  --mp-shadow:0 8px 24px #1212360a, inset 0 1px 0 #ffffff21;
+}
+html:has(mango-projects[current=social]){--mp-accent:#5855df;--mp-navy:#222053}
+html:has(mango-projects[current=messenger]){--mp-accent:#087d65;--mp-navy:#0d3735}
+html:has(mango-projects[current=cloud]){--mp-accent:#0879ad;--mp-navy:#103650}
+html:has(mango-projects[current=store]){--mp-accent:#c14d0b;--mp-navy:#432633}
+html:has(mango-projects[current=mail]){--mp-accent:#414fc1;--mp-navy:#202559}
+html:has(mango-projects[current=ai]){--mp-accent:#832fdf;--mp-navy:#2d1753}
+html:has(mango-projects[current=lab]){--mp-accent:#936300;--mp-navy:#24252c}
+html:has(mango-projects[data-mode=dark]),html[data-mango-theme=dark]:has(mango-projects[compact]){
+  --mp-bg:#111529;--mp-panel:#1c233bf7;--mp-ink:#f2f4ff;--mp-muted:#bac3df;--mp-line:#e2e6ff25;
+  --mp-soft:color-mix(in srgb,var(--mp-accent) 29%,var(--mp-panel));--mp-shadow:0 10px 28px #03031225;
+}
+mango-projects, mango-projects *{box-sizing:border-box}
+mango-projects{
+  display:flex;gap:10px;align-items:center;font:14px/1.35 system-ui,sans-serif;letter-spacing:normal;
+  color:var(--mp-ink);min-width:0;text-align:left
+}
+mango-projects:not([compact]){
+  background:radial-gradient(ellipse 70% 170% at 93% 115%,#fff2,transparent),linear-gradient(118deg,var(--mp-navy) 15%,var(--mp-accent) 145%);
+  color:white;border-radius:20px;padding:18px 21px;margin-bottom:20px;box-shadow:var(--mp-shadow)
+}
+mango-projects[current=lab]:not([compact]){background:linear-gradient(110deg,#252731,#40404a)}
+mango-projects .mp-brand{display:flex;align-items:center;gap:12px;margin-right:auto;min-width:0}
+mango-projects .mp-brand strong{font-size:20px;letter-spacing:-.55px;color:white}
+mango-projects small{font-size:12px;display:block;font-weight:450;margin-top:2px;color:var(--mp-muted);line-height:1.4}
+mango-projects .mp-brand small{color:#ffffffe0}
+mango-projects .mp-tile{display:grid;place-items:center;width:40px;height:40px;flex:none;border-radius:14px;background:linear-gradient(145deg,#9279ef,#5c42c6);color:white;box-shadow:inset 0 1px 1px #fff6,0 3px 6px #16143312}
+mango-projects [data-mp=social]{background:linear-gradient(140deg,#4389ff,#6445d6)}
+mango-projects [data-mp=messenger]{background:linear-gradient(140deg,#12bd94,#07745f)}
+mango-projects [data-mp=cloud]{background:linear-gradient(140deg,#48c8ff,#0077c4)}
+mango-projects [data-mp=store]{background:linear-gradient(140deg,#ffab42,#e04d0a)}
+mango-projects [data-mp=mail]{background:linear-gradient(140deg,#7486ff,#3444b4)}
+mango-projects [data-mp=ai]{background:linear-gradient(140deg,#d55aff,#6722ec)}
+mango-projects [data-mp=lab]{background:linear-gradient(145deg,#fff27f,#ffc31e);color:#272833}
+mango-projects button,mango-projects .mp-dialog button{
+  display:inline-flex;flex:none;align-items:center;justify-content:center;gap:8px;border-radius:13px;
+  margin:0;background:#ffffff1c;border:1px solid #ffffff36;color:white;width:auto;min-width:41px;height:41px;padding:0 10px;cursor:pointer;font:600 13px/1.2 system-ui
+}
+mango-projects button:hover{background:#fff3}
+mango-projects[compact] .mp-open,mango-projects .mp-dialog button{background:var(--mp-panel);border:1px solid var(--mp-line);color:var(--mp-ink)}
+mango-projects .mp-dialog{
+  position:fixed;inset:0;margin:auto;padding:22px;border:1px solid var(--mp-line);background:var(--mp-wash);color:var(--mp-ink);
+  width:min(610px,calc(100% - 24px));max-width:none;max-height:90dvh;overflow:auto;border-radius:25px;box-shadow:0 22px 80px #070a2840;
+  font:14px/1.3 system-ui,sans-serif;letter-spacing:normal;text-align:left;overscroll-behavior:contain
+}
+mango-projects .mp-dialog::backdrop{background:#0b0c26a8;backdrop-filter:blur(6px)}
+mango-projects .mp-title{display:flex;align-items:center;justify-content:space-between;font-size:21px;letter-spacing:-.6px}
+mango-projects .mp-dialog input{width:100%;margin:16px 0 12px;background:var(--mp-panel);color:var(--mp-ink);border:1px solid var(--mp-line);padding:0 14px;border-radius:13px;height:43px;font:14px system-ui}
+mango-projects .mp-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:16px}
+mango-projects .mp-dialog .mp-list a{display:flex;align-items:center;gap:12px;min-height:78px;padding:12px;border-radius:16px;text-decoration:none;background:var(--mp-panel);color:var(--mp-ink);font:15px/1.25 system-ui;border:1px solid transparent;transition:transform .16s,box-shadow .16s;box-shadow:var(--mp-shadow)}
+mango-projects .mp-dialog .mp-list a[aria-current]{border-color:var(--mp-accent);background:var(--mp-soft)}
+mango-projects .mp-list a>svg{margin-left:auto;flex:none}
+mango-projects .mp-dialog [hidden]{display:none!important}
+mango-projects .mp-dialog .mp-list a:hover{transform:translateY(-2px);box-shadow:0 5px 15px #08083020}
+mango-projects :is(button,a,input):focus-visible{outline:3px solid #6099ff;outline-offset:2px}
+@media(max-width:620px){
+  mango-projects:not([compact]){padding:13px;gap:6px;border-radius:16px;margin-bottom:14px}
+  mango-projects .mp-open span,mango-projects .mp-brand small{display:none}
+  mango-projects .mp-brand{gap:7px}
+  mango-projects .mp-brand strong{font-size:16px}
+  mango-projects .mp-brand .mp-tile{width:32px;height:32px;border-radius:11px}
+  mango-projects .mp-dialog{padding:14px;border-radius:20px}
+  mango-projects .mp-dialog .mp-list a{min-height:58px;padding:8px 10px}
+  mango-projects .mp-list{grid-template-columns:1fr;gap:7px}
+}
+@media(prefers-reduced-motion:reduce){mango-projects .mp-dialog .mp-list a{transition:none}}
+
+@media(min-width:380px) and (max-width:450px){mango-projects[compact] .mp-open span{display:inline}}
+@media(max-width:360px){mango-projects .mp-brand .mp-tile{display:none}}
+
+/* CloudBox storage overview */
+html:has(mango-projects[current=cloud]){
+  --bg:var(--mp-bg);--panel:var(--mp-panel);--text:var(--mp-ink);--muted:var(--mp-muted);--line:var(--mp-line);
+  --hover:var(--mp-soft);--sel:var(--mp-soft);--accent:var(--mp-accent);color-scheme:light
+}
+html:has(mango-projects[current=cloud][data-mode=dark]){--accent:#70caff;--accent-text:#152339;color-scheme:dark}
+.content:has(>mango-projects[current=cloud]){background:var(--mp-wash);padding:clamp(12px,2vw,30px)}
+.content:has(>mango-projects[current=cloud])>.card,.content:has(>mango-projects[current=cloud])>.files{max-width:none!important;background:var(--mp-panel);border-radius:18px;box-shadow:var(--mp-shadow);border:1px solid var(--mp-line)}
+.cloud-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:16px}
+.cloud-summary>div{background:var(--mp-panel);border-radius:18px;box-shadow:var(--mp-shadow);padding:clamp(13px,1.5vw,24px);color:var(--mp-muted);font-size:13px;overflow-wrap:anywhere}
+.cloud-summary strong{display:block;margin-top:8px;font-size:clamp(21px,2vw,32px);letter-spacing:-.04em;color:var(--mp-ink)}
+.cloud-usage>div{display:grid;grid-template-columns:minmax(80px,1fr) minmax(0,3fr) auto;gap:12px;align-items:center;padding-block:6px;overflow-wrap:anywhere}
+.cloud-usage progress{width:100%;height:14px;accent-color:var(--mp-accent)}
+@media(max-width:950px){.cloud-summary{grid-template-columns:1fr 1fr;gap:9px}.cloud-summary>div{font-size:12px}}
+@media(max-width:620px){.content:has(>mango-projects[current=cloud]) .row{display:grid;grid-template-columns:minmax(0,1fr)}}
+
+.cloud-usage progress{appearance:none;border:0;overflow:hidden;background:var(--mp-soft);border-radius:10px;height:10px;color:var(--mp-accent)}
+.cloud-usage progress::-webkit-progress-bar{background:var(--mp-soft)}
+.cloud-usage progress::-webkit-progress-value{border-radius:10px;background:linear-gradient(90deg,color-mix(in srgb,var(--mp-accent) 60%,#97e8ff),var(--mp-accent))}
+.cloud-usage progress::-moz-progress-bar{background:var(--mp-accent);border-radius:10px}
