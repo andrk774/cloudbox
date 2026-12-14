@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"github.com/andrk774/cloudbox/internal/antivirus"
 	"net/http"
 )
@@ -17,12 +18,12 @@ func (s *Server) antivirusSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := p.Apply(r.Context(), input, r.Method == http.MethodPut); err != nil {
 			code, message := 503, "Не удалось проверить файл через ClamAV. Настройки не изменены."
-			switch err {
-			case antivirus.ErrSettings:
-				code, message = 422, err.Error()
-			case antivirus.ErrShared:
-				code, message = 403, err.Error()
-			case antivirus.ErrUnavailable:
+			switch {
+			case errors.Is(err, antivirus.ErrSettings):
+				code, message = 422, antivirus.ErrSettings.Error()
+			case errors.Is(err, antivirus.ErrShared):
+				code, message = 403, antivirus.ErrShared.Error()
+			case errors.Is(err, antivirus.ErrUnavailable):
 			default:
 				code, message = 500, "Не удалось сохранить настройки антивируса."
 			}
