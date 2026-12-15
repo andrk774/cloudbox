@@ -47,11 +47,11 @@ func Scan(ctx context.Context, r io.Reader, size int64) error {
 	default:
 		return ErrUnavailable
 	}
-	addr := os.Getenv("MANGO_ANTIVIRUS_ADDR")
-	if addr == "" {
-		addr = "mango-antivirus:3310"
+	client, err := CurrentClient()
+	if err != nil {
+		return ErrUnavailable
 	}
-	return (Client{Address: addr, Timeout: 45 * time.Second, Limit: MaxBytes}).Scan(ctx, r, size)
+	return client.Scan(ctx, r, size)
 }
 
 // Check rewinds a private spool before and after scanning. The caller must not
