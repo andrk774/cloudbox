@@ -94,3 +94,6 @@ html:has(mango-projects[current=cloud][data-mode=dark]){--accent:#70caff;--accen
 .cloud-usage progress::-webkit-progress-bar{background:var(--mp-soft)}
 .cloud-usage progress::-webkit-progress-value{border-radius:10px;background:linear-gradient(90deg,color-mix(in srgb,var(--mp-accent) 60%,#97e8ff),var(--mp-accent))}
 .cloud-usage progress::-moz-progress-bar{background:var(--mp-accent);border-radius:10px}
+.cloud-volume progress{display:block;width:100%;height:16px;accent-color:var(--mp-accent);margin:12px 0}
+.cloud-volume p{color:var(--mp-muted);margin:7px 0 12px;overflow-wrap:anywhere}
+.cloud-volume .disk-warning{display:block;color:var(--mp-ink);background:var(--mp-soft);padding:10px 12px;border-inline-start:4px solid #f49d39;margin-bottom:12px;border-radius:10px}

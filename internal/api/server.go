@@ -133,6 +133,7 @@ func (s *Server) Handler() http.Handler {
 	h("POST /api/me/totp/disable", s.need(s.totpDisable))
 
 	h("GET /api/ai/status", s.need(s.aiStatus))
+	h("GET /api/admin/storage", s.admin(s.storageStatus))
 	h("GET /api/admin/antivirus", s.admin(s.antivirusSettings))
 	h("PUT /api/admin/antivirus", s.admin(s.antivirusSettings))
 	h("POST /api/admin/antivirus/test", s.admin(s.antivirusSettings))

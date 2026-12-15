@@ -69,6 +69,9 @@ const legacyMsg = "From: =?utf-8?B?0JzQsNGI0LA=?= <masha@example.org>\r\n" +
 	"--OUT--\r\n"
 
 func TestIMAPFlow(t *testing.T) {
+	// The legacy message has both HTML and an inline image. Keep the real
+	// scanning path enabled, with the same test daemon as the MIME tests.
+	mailScanDaemon(t, "stream: OK\x00", "stream: OK\x00")
 	ctx := context.Background()
 	s, a, srv := setup(t)
 	if err := srv.Deliver("INBOX", nil, []byte(legacyMsg)); err != nil {

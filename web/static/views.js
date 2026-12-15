@@ -544,6 +544,30 @@ function cloudSetup(){
     h('button',{class:'btn',onclick:()=>start(true)},'С Mango'),result);
 }
 
+function storageCard() {
+  const status = h('div', {role:'status'});
+  const refresh = h('button', {class:'btn', type:'button', onclick:load}, 'Обновить');
+  async function load() {
+    refresh.disabled = true;
+    status.replaceChildren(h('p', null, 'Проверяем диск…'));
+    try {
+      const d = await api('GET', '/api/admin/storage');
+      if (!(d.total > 0) || ![d.used,d.available,d.reserved].every(n=>Number.isFinite(n)&&n>=0)) throw Error();
+      const percent = Math.floor(100 * d.used / d.total);
+      status.replaceChildren(
+        h('strong', null, 'Свободно ' + fmtSize(d.available) + ' из ' + fmtSize(d.total)),
+        h('progress', {max:100,value:percent,'aria-label':'Использовано на диске, %'}),
+        h('p',null, 'Занято ' + fmtSize(d.used) + ' · ' + percent + '% · Резерв системы ' + fmtSize(d.reserved)),
+        h('p',null,'Включает другие данные на том же диске. Квоты пользователей считаются отдельно.'));
+      if (d.available / d.total <= .1) status.prepend(h('strong',{class:'disk-warning'},'Свободно 10% или меньше'));
+    } catch {
+      status.replaceChildren(h('p',null,'Сведения о диске недоступны. Показатели квот отображаются отдельно.'));
+    } finally { refresh.disabled = false; }
+  }
+  load();
+  return h('section',{class:'card cloud-volume'},h('h2',null,'Диск хранилища'),status,refresh);
+}
+
 function antivirusCard() {
   const card=h('section',{class:'card',style:'max-width:900px;overflow-wrap:anywhere'});
   const form=h('form'), title=h('h2',null,'Проверка файлов · ClamAV');
@@ -611,6 +635,7 @@ async function viewAdmin() {
     h('section', { class: 'cloud-summary', 'aria-label': 'Хранилище' },
       metric('Пользователи', users.length), metric('Группы', groups.length),
       metric('Занято файлами', fmtSize(used)), metric('Квота от 90%', nearLimit.length)),
+    storageCard(),
     limited.length ? h('div', { class: 'card cloud-usage' }, h('h2', null, 'Загрузка квот'),
       limited.sort((a,b) => b.used_bytes/b.quota_bytes - a.used_bytes/a.quota_bytes).slice(0,5).map(u => {
         const percent = Math.floor(100 * u.used_bytes / u.quota_bytes);
