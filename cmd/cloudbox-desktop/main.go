@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -24,6 +25,7 @@ import (
 func main() {
 	cfgPath := flag.String("config", defaultConfigPath(), "файл настроек")
 	noBrowser := flag.Bool("no-browser", false, "не открывать окно при запуске")
+	noTray := flag.Bool("no-tray", false, "работать без значка в области уведомлений")
 	flag.Parse()
 
 	// Один клиент на пользователя: второй запуск только открывает окно первого.
@@ -50,13 +52,31 @@ func main() {
 	defer os.Remove(lock)
 
 	go app.loop()
-	if !*noBrowser || !cfg.Ready() {
+	if !*noBrowser {
 		openURL(app.URL())
 	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	go func() { <-sig; app.Quit() }()
-	runTray(app) // возвращается, когда пользователь выбрал «Выход» (или app.Quit)
+	if *noTray {
+		<-app.quit
+	} else if runtime.GOOS == "windows" {
+		// With no Explorer shell systray can miss the ready callback. Keep
+		// the HTTP exit action usable even when the message loop is stuck.
+		done := make(chan struct{})
+		go func() { runtime.LockOSThread(); defer runtime.UnlockOSThread(); defer close(done); runTray(app) }()
+		select {
+		case <-done:
+		case <-app.quit:
+			select {
+			case <-done:
+			case <-time.After(1500 * time.Millisecond):
+			}
+		}
+	} else {
+		runTray(app)
+	}
+	app.Quit()
 	srv.Close()
 }
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/subtle"
 	_ "embed"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/andrk774/cloudbox/internal/secure"
+	"github.com/andrk774/cloudbox/internal/studio"
 	"github.com/andrk774/cloudbox/internal/syncclient"
 )
 
@@ -34,20 +36,21 @@ type App struct {
 	token   string // доступ к интерфейсу: без него локальный сервер не отвечает
 	addr    string // 127.0.0.1:порт
 
-	mu        sync.Mutex
-	cfg       *Config
-	syncer    *syncclient.Syncer
-	state     string // setup, idle, syncing, paused, error
-	lastRun   time.Time
-	lastOK    time.Time
-	stats     syncclient.Stats
-	lastErr   string
-	logs      []string
-	trigger   chan struct{}
-	quit      chan struct{}
-	quitOnce  sync.Once
-	onChange  func() // обновить значок в трее
-	runSyncer func(*syncclient.Syncer) (syncclient.Stats, error)
+	mu         sync.Mutex
+	cfg        *Config
+	syncer     *syncclient.Syncer
+	state      string // setup, idle, syncing, paused, error
+	lastRun    time.Time
+	lastOK     time.Time
+	stats      syncclient.Stats
+	lastErr    string
+	logs       []string
+	trigger    chan struct{}
+	quit       chan struct{}
+	quitOnce   sync.Once
+	stopStudio func()
+	onChange   func() // обновить значок в трее
+	runSyncer  func(*syncclient.Syncer) (syncclient.Stats, error)
 }
 
 func newApp(cfgPath string, cfg *Config) *App {
@@ -78,8 +81,11 @@ func (a *App) logf(f string, args ...any) {
 }
 
 func (a *App) changed() {
-	if a.onChange != nil {
-		a.onChange()
+	a.mu.Lock()
+	cb := a.onChange
+	a.mu.Unlock()
+	if cb != nil {
+		cb()
 	}
 }
 
@@ -91,7 +97,14 @@ func (a *App) SyncNow() {
 	}
 }
 
-func (a *App) Quit() { a.quitOnce.Do(func() { close(a.quit) }) }
+func (a *App) Quit() {
+	a.quitOnce.Do(func() {
+		if a.stopStudio != nil {
+			a.stopStudio()
+		}
+		close(a.quit)
+	})
+}
 
 func (a *App) SetPaused(p bool) error {
 	a.mu.Lock()
@@ -110,6 +123,13 @@ func (a *App) SetPaused(p bool) error {
 
 // loop — фоновая синхронизация: по интервалу и по запросу.
 func (a *App) loop() {
+	var current string
+	var cancel context.CancelFunc
+	defer func() {
+		if cancel != nil {
+			cancel()
+		}
+	}()
 	timer := time.NewTimer(2 * time.Second) // первый проход вскоре после запуска
 	for {
 		select {
@@ -121,6 +141,23 @@ func (a *App) loop() {
 		a.syncOnce()
 		a.mu.Lock()
 		next := time.Duration(a.cfg.interval()) * time.Second
+		dir := ""
+		if a.cfg.Ready() && !a.cfg.Paused {
+			dir = a.cfg.Local
+		}
+		if dir != current {
+			if cancel != nil {
+				cancel()
+			}
+			current = dir
+			if dir != "" {
+				var ctx context.Context
+				ctx, cancel = context.WithCancel(context.Background())
+				go syncclient.Watch(ctx, dir, a.SyncNow, func(err error) {
+					a.logf("Наблюдение недоступно, остаётся таймер. %v", err)
+				})
+			}
+		}
 		a.mu.Unlock()
 		if !timer.Stop() {
 			select {
@@ -140,7 +177,7 @@ func (a *App) syncOnce() {
 		return
 	}
 	if a.syncer == nil {
-		s, err := syncclient.New(syncclient.Config{Server: a.cfg.Server, User: a.cfg.User, Password: a.cfg.Password,
+		s, err := syncclient.New(syncclient.Config{Server: a.cfg.Server, User: a.cfg.User, Password: a.cfg.Password, MangoID: a.cfg.MangoID,
 			Local: a.cfg.Local, Remote: a.cfg.Remote}, a.logf)
 		if err != nil {
 			a.state, a.lastErr = "error", err.Error()
@@ -181,6 +218,8 @@ type Status struct {
 	State       string           `json:"state"`
 	Server      string           `json:"server"`
 	User        string           `json:"user"`
+	Projects    bool             `json:"projects"`
+	MangoID     bool             `json:"mango_id"`
 	HasPassword bool             `json:"has_password"`
 	Local       string           `json:"local"`
 	Remote      string           `json:"remote"`
@@ -197,7 +236,7 @@ type Status struct {
 func (a *App) Status() Status {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	st := Status{State: a.state, Server: a.cfg.Server, User: a.cfg.User, HasPassword: a.cfg.Password != "", Local: a.cfg.Local,
+	st := Status{State: a.state, Server: a.cfg.Server, User: a.cfg.User, Projects: a.cfg.Projects, MangoID: a.cfg.MangoID, HasPassword: a.cfg.Password != "" && !a.cfg.MangoID, Local: a.cfg.Local,
 		Remote: a.cfg.Remote, Interval: a.cfg.interval(), Paused: a.cfg.Paused, Autostart: a.cfg.Autostart, Stats: a.stats,
 		Error: a.lastErr, Logs: append([]string{}, a.logs...)}
 	if !a.lastRun.IsZero() {
@@ -213,6 +252,8 @@ func (a *App) Status() Status {
 
 // ConfigInput — форма настройки. Пустой пароль — оставить сохранённый.
 type ConfigInput struct {
+	Projects  bool   `json:"projects"`
+	MangoID   bool   `json:"mango_id"`
 	Server    string `json:"server"`
 	User      string `json:"user"`
 	Password  string `json:"password"`
@@ -224,7 +265,8 @@ type ConfigInput struct {
 
 var checkServer = syncclient.Check
 
-func (a *App) Configure(in ConfigInput) error {
+func (a *App) Configure(in ConfigInput) error { return a.configure(context.Background(), in) }
+func (a *App) configure(ctx context.Context, in ConfigInput) error {
 	in.Server = strings.TrimRight(strings.TrimSpace(in.Server), "/")
 	in.User, in.Local = strings.TrimSpace(in.User), strings.TrimSpace(in.Local)
 	if in.Remote = "/" + strings.Trim(strings.TrimSpace(in.Remote), "/"); in.Remote == "/" {
@@ -234,24 +276,54 @@ func (a *App) Configure(in ConfigInput) error {
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 		return errors.New("адрес сервера — например https://cloud.example.ru")
 	}
-	if in.User == "" || in.Local == "" {
+	if in.Projects {
+		if !in.MangoID {
+			return errors.New("Для папок проектов требуется Mango ID")
+		}
+		in.Local, in.Remote = "~/Mango Ecosystem", "/Mango Ecosystem"
+	}
+	if (in.User == "" && !in.MangoID) || in.Local == "" {
 		return errors.New("укажите пользователя и локальную папку")
 	}
 	a.mu.Lock()
 	old := *a.cfg
 	a.mu.Unlock()
-	if in.Password == "" {
-		in.Password = old.Password
-	}
-	if in.Password == "" {
-		return errors.New("укажите пароль приложения (Настройки CloudBox → Пароли приложений)")
-	}
-	if err := checkServer(in.Server, in.User, in.Password); err != nil {
-		return err
+	if in.MangoID {
+		in.Autostart = false
+		who, session, profile, err := syncclient.BrowserLogin(ctx, in.Server, openURL)
+		if err != nil {
+			return err
+		}
+		if in.User != "" && in.User != who {
+			return errors.New("в браузере выбран другой профиль")
+		}
+		in.User, in.Password = who, session
+		if in.Projects {
+			in.Local, err = syncclient.ProjectRoot(in.Local, in.Server, profile)
+			if err != nil {
+				return err
+			}
+		}
+	} else {
+		if in.Password == "" && !old.MangoID && old.User == in.User && old.Server == in.Server {
+			in.Password = old.Password
+		}
+		if in.Password == "" {
+			return errors.New("укажите пароль приложения (Настройки CloudBox → Пароли приложений)")
+		}
+		if err := checkServer(in.Server, in.User, in.Password); err != nil {
+			return err
+		}
 	}
 	local, err := filepath.Abs(syncclient.ExpandHome(in.Local))
 	if err != nil {
 		return err
+	}
+	if home, err := os.UserHomeDir(); err == nil && studio.Reserved(home, local) {
+		return errors.New("Выберите папку CloudBox за пределами каталогов Mango Direct, Backups, Received и Restored")
+	}
+	if (old.MangoID || in.MangoID) && local == old.Local && (old.User != in.User || old.Server != in.Server) {
+		return errors.New("для другой учётной записи выберите новую папку")
 	}
 	if err := os.MkdirAll(local, 0o755); err != nil {
 		return fmt.Errorf("локальная папка: %v", err)
@@ -268,6 +340,8 @@ func (a *App) Configure(in ConfigInput) error {
 		}
 	}
 	a.mu.Lock()
+	a.cfg.Projects = in.Projects
+	a.cfg.MangoID = in.MangoID
 	a.cfg.Server, a.cfg.User, a.cfg.Password, a.cfg.Local, a.cfg.Remote = in.Server, in.User, in.Password, local, in.Remote
 	a.cfg.Interval, a.cfg.Autostart = in.Interval, in.Autostart
 	a.syncer = nil
@@ -338,6 +412,15 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func (a *App) Handler() http.Handler {
 	mux := http.NewServeMux()
+	home, _ := os.UserHomeDir()
+	a.stopStudio = studio.Attach(mux, home, filepath.Dir(a.cfgPath), func() string {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.cfg.Projects && a.cfg.MangoID && a.cfg.Ready() {
+			return a.cfg.Local
+		}
+		return ""
+	}, openURL)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'")
@@ -350,7 +433,7 @@ func (a *App) Handler() http.Handler {
 			writeJSON(w, 400, map[string]string{"error": "некорректный запрос"})
 			return
 		}
-		if err := a.Configure(in); err != nil {
+		if err := a.configure(r.Context(), in); err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
 		}

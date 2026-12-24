@@ -13,6 +13,8 @@ import (
 type Config struct {
 	Server    string `json:"server"`
 	User      string `json:"user"`
+	Projects  bool   `json:"projects,omitempty"`
+	MangoID   bool   `json:"mango_id,omitempty"`
 	Password  string `json:"-"`
 	Secret    string `json:"password_protected,omitempty"` // защищённый пароль (DPAPI на Windows, base64 в остальных ОС)
 	Local     string `json:"local"`
@@ -53,7 +55,7 @@ func loadConfig(path string) (*Config, error) {
 	if err := json.Unmarshal(b, c); err != nil {
 		return nil, err
 	}
-	if c.Secret != "" {
+	if !c.MangoID && c.Secret != "" {
 		raw, err := base64.StdEncoding.DecodeString(c.Secret)
 		if err == nil {
 			if p, err := unprotect(raw); err == nil {
@@ -65,7 +67,10 @@ func loadConfig(path string) (*Config, error) {
 }
 
 func saveConfig(path string, c *Config) error {
-	if c.Password != "" {
+	if c.MangoID {
+		// No bearer token is stored on disk. A new launch requires a new sign-in.
+		c.Secret = ""
+	} else if c.Password != "" {
 		enc, err := protect([]byte(c.Password))
 		if err != nil {
 			return err
