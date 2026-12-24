@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ru">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mango Direct</title><link rel="stylesheet" href="studio.css"><script defer src="app.js"></script><script defer src="jump34.js"></script></head>
+<body>
+<header><a href="/" class="logo"><svg width="35" height="38" viewBox="0 0 35 38"><path fill="#fcb643" d="M24 10C36 19 27 38 12 36S-1 24 6 15 17 5 24 10"/><path fill="#9bddab" d="M19 8Q20 -2 34 1Q31 11 19 8"/></svg>Mango <span>Direct</span></a><a href="/" class="back">CloudBox</a></header>
+<main>
+<nav><small>РАБОЧЕЕ МЕСТО</small><button data-page="desk">Блокнот</button><button id="review34">Mango Review · Правки</button><button data-page="share">Обмен с телефоном</button><button data-page="sync">Связать два ПК</button><button data-page="vault">Резервные копии</button>
+<div class="local"><b>Локальный режим</b><p>Заметки и список деталей сохраняются на этом ПК.</p><button id="folder">Открыть папку</button></div>
+</nav>
+<article>
+<div id="message" role="status" hidden></div>
+<section id="desk">
+<div class="title"><h1>Блокнот</h1><span class="tag" id="saved">Загрузка…</span></div>
+<label class="choose">Папка проекта<select id="space"><option value="direct">Mango Direct</option></select></label>
+<div class="path" id="root"></div>
+<div class="grid">
+<div class="card paper"><h2>Заметки</h2><textarea id="note" maxlength="120000" placeholder="Запишите идею, размеры или план сборки…" disabled></textarea><footer>Yjs · совместный текст</footer></div>
+<div class="card"><h2>Детали и задачи</h2><form id="add"><input id="part" maxlength="110" required placeholder="Название детали" aria-label="Название детали"><button aria-label="Добавить" id="plus" disabled>+</button></form><div id="items"></div><footer>Automerge · список проекта</footer></div>
+</div><p>Для обмена заметками с другим ПК откройте «Связать два ПК». В профиле Mango ID файлы передаёт клиент CloudBox.</p>
+</section>
+<section id="share" hidden>
+<h1>Обмен с телефоном</h1><p>Подключите оба устройства к одной сети Wi-Fi. Откройте Mango Direct в Mobile Bridge и отсканируйте QR-код. Подтвердите передачу на ПК.</p>
+<div class="card"><p>Выберите IPv4 адаптера в той же сети, что и телефон. Если список пуст, введите адрес ПК вручную.</p><label>Адрес этого ПК<input id="ip" list="ip-list" autocomplete="off" spellcheck="false" inputmode="decimal" placeholder="IPv4 этого ПК, например 192.168.1.20"><datalist id="ip-list"></datalist></label>
+<div class="actions"><button id="receive">Принять с телефона</button><button id="send" class="pale">Выбрать файл для отправки</button><input type="file" hidden id="pick"></div>
+<p>Один файл до 128 МиБ. Для каждого обмена создаётся временный адрес HTTPS на 10 минут. Существующие файлы сохраняются.</p></div>
+<div class="card exchange" id="invite" hidden>
+<canvas id="qr"></canvas><div><small id="host"></small><h2 id="phase"></h2><b id="file"></b><p id="pin"></p>
+<div id="decide" hidden><p id="peer"></p><div class="actions"><button id="accept">Разрешить</button><button id="deny" class="pale">Отклонить</button></div></div>
+<button class="pale" id="cancel">Закрыть обмен</button></div></div>
+<button class="link" id="received">Открыть полученные файлы</button>
+</section>
+<section id="sync" hidden><div class="title"><h1>Связать два ПК</h1><span id="engine" class="tag"></span></div>
+<p>Связь через Syncthing по локальной сети без публичных серверов обнаружения и ретрансляции. Для обмена повторите настройку на втором компьютере.</p>
+<div class="card"><h2>Этот компьютер</h2><label>Адрес в локальной сети<input id="own" list="own-list" autocomplete="off" spellcheck="false" inputmode="decimal" placeholder="IPv4 этого ПК, например 192.168.1.20"><datalist id="own-list"></datalist></label>
+<label>ID устройства<input id="device" readonly placeholder="Нажмите «Получить ID»"></label>
+<button id="identity" class="pale">Получить ID</button></div>
+<div class="card"><h2>Второй компьютер</h2>
+<label>Частный IPv4<input id="address" placeholder="192.168.1.24" spellcheck="false"></label>
+<label>ID второго устройства<input id="remote" autocomplete="off" spellcheck="false" placeholder="Вставьте ID со второго ПК"></label>
+<label class="check"><input id="agree" type="checkbox"> Я сверил ID. Оба ПК смогут менять и удалять файлы в Mango Direct.</label>
+<div class="actions"><button id="connect">Начать обмен</button><button class="pale" id="stop">Остановить</button></div></div>
+<p>Работает до остановки или закрытия клиента. Порт TCP 22033. Проверьте связь пробным файлом. Папка Mango Received остаётся на этом ПК.</p>
+</section>
+<section id="vault" hidden><h1>Резервные копии</h1><p>Копии Kopia зашифрованы. Сохраните пароль отдельно. Без него восстановление невозможно.</p>
+<div class="card"><h2 id="source"></h2>
+<p>Снимки хранятся в Mango Backups на этом ПК. Для защиты от поломки диска храните отдельную копию каталога на другом носителе.</p>
+<label>Пароль · от 12 символов<input type="password" id="password" autocomplete="off"></label>
+<label id="repeat">Повторите пароль при создании снимка<input type="password" id="confirm" autocomplete="off"></label>
+<div class="actions"><button id="backup">Создать снимок</button><button id="list" class="pale">Показать снимки</button></div><p id="report" aria-live="polite"></p>
+<div id="snapshots"></div></div><p>Восстановление создаёт новую папку в Mango Restored. Текущие файлы останутся на месте.</p>
+<div class="actions"><button id="restored" class="link">Восстановленные файлы</button><button id="archive" class="link">Архив Kopia</button></div>
+</section>
+</article>
+</main></body></html>

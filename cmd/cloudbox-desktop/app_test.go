@@ -145,7 +145,9 @@ func TestConfigureAndSync(t *testing.T) {
 	if st := a.Status(); st.State != "idle" || st.Stats.Up != 2 || st.LastOK == nil || len(st.Logs) == 0 {
 		t.Fatalf("успешный проход: %+v", st)
 	}
-	a.runSyncer = func(*syncclient.Syncer) (syncclient.Stats, error) { return syncclient.Stats{}, errors.New("сервер недоступен") }
+	a.runSyncer = func(*syncclient.Syncer) (syncclient.Stats, error) {
+		return syncclient.Stats{}, errors.New("сервер недоступен")
+	}
 	a.syncOnce()
 	if st := a.Status(); st.State != "error" || st.Error != "сервер недоступен" {
 		t.Fatalf("ошибка: %+v", st)
@@ -166,5 +168,24 @@ func TestIcon(t *testing.T) {
 		if b := iconFor(s); len(b) < 100 {
 			t.Fatalf("%s: значок пустой", s)
 		}
+	}
+}
+
+func TestProjectLoginPrivacy(t *testing.T) {
+	a := testApp(t)
+	if a.Configure(ConfigInput{Projects: true, Server: "https://cloud.mango.localhost", User: "demo", Password: "example"}) == nil {
+		t.Fatal("project mode accepted a password")
+	}
+	c := &Config{Projects: true, MangoID: true, User: "demo", Password: "secret-token", Secret: "prior-secret"}
+	if err := saveConfig(a.cfgPath, c); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(a.cfgPath)
+	if err != nil || strings.Contains(string(raw), "secret") {
+		t.Fatal("persistent token")
+	}
+	got, err := loadConfig(a.cfgPath)
+	if err != nil || !got.Projects || !got.MangoID || got.Password != "" || got.Ready() {
+		t.Fatal("implicit login")
 	}
 }

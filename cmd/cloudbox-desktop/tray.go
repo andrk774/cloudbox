@@ -14,7 +14,7 @@ var stateText = map[string]string{
 // Без трея (Linux без DBus) клиент просто работает в фоне — окно открывается в браузере.
 func runTray(app *App) {
 	if !trayAvailable() {
-		app.logf("значок в трее недоступен (нет DBus) — окно открывается повторным запуском программы")
+		app.logf("область уведомлений недоступна — окно открывается повторным запуском программы")
 		<-app.quit
 		return
 	}
@@ -42,7 +42,9 @@ func runTray(app *App) {
 				mPause.SetTitle("Пауза")
 			}
 		}
+		app.mu.Lock()
 		app.onChange = update
+		app.mu.Unlock()
 		update()
 		go func() {
 			for {

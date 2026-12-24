@@ -38,6 +38,7 @@ pre { margin: 0; max-height: 260px; overflow: auto; font: 12px/1.5 ui-monospace,
 <main>
   <h1><span class="logo">☁</span> CloudBox — синхронизация</h1>
 
+  <a href="/studio/" style="display:flex;align-items:center;justify-content:space-between;gap:15px;text-decoration:none;color:white;background:#123e37;border-radius:18px;padding:20px;margin:14px 0"><span><b style="font-size:20px">Mango Direct</b><br>Обмен с телефоном, заметки и резервные копии</span><b style="color:#faC76a;font-size:25px">›</b></a>
   <section class="card">
     <div class="status"><span class="dot" id="dot"></span><span class="big" id="state">…</span><span class="muted" id="when"></span></div>
     <div class="muted" id="pair"></div>
@@ -55,6 +56,8 @@ pre { margin: 0; max-height: 260px; overflow: auto; font: 12px/1.5 ui-monospace,
     <h2 style="font-size:16px;margin:0">Настройки</h2>
     <div class="muted">Пароль приложения создаётся на сайте CloudBox: <b>Настройки → Пароли приложений</b>. Основной пароль сюда вводить не нужно.</div>
     <form id="form">
+      <label class="check"><input type="checkbox" id="mangoId"> Войти с Mango ID через браузер</label><p id="mangoHint" hidden>Сеанс действует до выхода или закрытия клиента. Выберите отдельную папку для синхронизации.</p><label class="check"><input type="checkbox" id="projects"> Папки проектов Mango Ecosystem</label>
+      <p id="projectHint" hidden>В домашней папке появится Mango Ecosystem с отдельным каталогом для вашей учётной записи. Изменения и удаления передаются в обе стороны.</p>
       <label for="server">Адрес CloudBox</label>
       <input type="url" id="server" placeholder="https://cloud.example.ru" required>
       <div class="grid">
@@ -91,6 +94,30 @@ async function call(method, path, body) {
   if (!r.ok) throw new Error(d.error || 'Ошибка ' + r.status);
   return d;
 }
+function loginMode(){
+ const projects=$('projects').checked;
+ $('projectHint').hidden=!projects;
+ $('mangoId').disabled=projects;
+ $('local').disabled=$('remote').disabled=projects;
+ if(projects){
+  $('mangoId').checked=true;
+  if(!$('server').value)$('server').value='https://cloud.mango.localhost';
+  $('local').value='~/Mango Ecosystem';
+  $('remote').value='/Mango Ecosystem';
+ }
+ const mode=$('mangoId').checked;
+ $('user').required=!mode;
+ $('password').disabled=mode;
+ $('autostart').disabled=mode;
+ $('mangoHint').hidden=!mode;
+ if(mode){$('password').value='';$('autostart').checked=false;}
+}
+$('mangoId').onchange=loginMode;
+$('projects').onchange=()=>{
+ if($('projects').checked) $('interval').value=30;
+ else {$('local').value='';$('remote').value='/';}
+ loginMode();
+};
 let filled = false;
 function draw(s) {
   $('dot').className = 'dot ' + s.state;
@@ -108,6 +135,7 @@ function draw(s) {
     filled = true;
     $('server').value = s.server || ''; $('user').value = s.user || ''; $('local').value = s.local || '';
     $('remote').value = s.remote || '/'; $('interval').value = s.interval_sec || 60; $('autostart').checked = !!s.autostart;
+    $('projects').checked=!!s.projects;$('mangoId').checked=!!s.mango_id;loginMode();
     $('password').placeholder = s.has_password ? 'сохранён — оставьте пустым, чтобы не менять' : 'пароль приложения';
   }
 }
@@ -121,9 +149,10 @@ $('form').onsubmit = async e => {
   e.preventDefault();
   $('formError').textContent = ''; $('saveBtn').disabled = true; $('saveBtn').textContent = 'Проверяю…';
   try {
-    draw(await call('POST', '/api/config', { server: $('server').value.trim(), user: $('user').value.trim(), password: $('password').value,
-      local: $('local').value.trim(), remote: $('remote').value.trim(), interval_sec: +$('interval').value, autostart: $('autostart').checked }));
-    $('password').value = ''; $('password').placeholder = 'сохранён — оставьте пустым, чтобы не менять';
+    const configured=await call('POST', '/api/config', { projects:$('projects').checked,mango_id:$('mangoId').checked,server: $('server').value.trim(), user: $('user').value.trim(), password: $('password').value,
+      local: $('local').value.trim(), remote: $('remote').value.trim(), interval_sec: +$('interval').value, autostart: $('autostart').checked });
+    filled=false;draw(configured);
+    $('password').value = '';
   } catch (err) { $('formError').textContent = err.message; }
   finally { $('saveBtn').disabled = false; $('saveBtn').textContent = 'Сохранить и проверить'; }
 };
