@@ -71,10 +71,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	user, pass, ok := r.BasicAuth()
 	var u *auth.User
 	var err error
-	if ok {
+	if value, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); bearer {
+		// Use the same revocable session and strict OIDC check as /api/files.
+		// No cookie login or fallback to a password on this route.
+		if value != "" && len(value) <= 512 {
+			u, err = h.Auth.UserBySession(r.Context(), value)
+		}
+	} else if ok {
 		u, err = h.Auth.CheckBasic(r.Context(), user, pass)
 	}
-	if !ok || err != nil {
+	if u == nil || err != nil {
 		if ok {
 			h.fails.Fail(ip, failWindow)
 			h.Auth.LogLogin(r.Context(), 0, user, ip, r.UserAgent(), false, "webdav")
@@ -90,9 +96,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	fsys := &userFS{svc: h.Files, uid: u.ID, uname: u.Username, ip: ip, tmp: h.TmpDir, createOnly: r.Method == "PUT" && strings.TrimSpace(r.Header.Get("If-None-Match")) == "*"}
+	if fsys.createOnly {
+		if _, err := fsys.Stat(r.Context(), strings.TrimPrefix(r.URL.Path, Prefix)); err == nil {
+			w.WriteHeader(http.StatusPreconditionFailed)
+			return
+		}
+	}
 	wd := &webdav.Handler{
 		Prefix:     Prefix,
-		FileSystem: &userFS{svc: h.Files, uid: u.ID, uname: u.Username, ip: ip, tmp: h.TmpDir},
+		FileSystem: fsys,
 		LockSystem: h.lockSystem(u.ID),
 		Logger: func(r *http.Request, err error) {
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -106,11 +119,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // ---------- FileSystem ----------
 
 type userFS struct {
-	svc   *files.Service
-	uid   int64
-	uname string
-	ip    string
-	tmp   string
+	createOnly bool
+	svc        *files.Service
+	uid        int64
+	uname      string
+	ip         string
+	tmp        string
 
 	sharedOnce sync.Once
 	shared     map[string]sharedEntry
@@ -664,7 +678,7 @@ func (f *writeFile) Close() error {
 		return mapErr(f.failed)
 	}
 	// Файл уже на диске — передаём его ядру напрямую, без повторного копирования.
-	n, err := f.fs.svc.WriteFile(f.ctx, f.owner, f.parent, f.name, f.tmp)
+	n, err := f.fs.svc.WriteDAVFile(f.ctx, f.owner, f.parent, f.name, f.tmp, f.fs.createOnly)
 	if err == nil {
 		f.fs.log(f.ctx, f.owner, "upload", n, "")
 		f.fs.svc.CheckQuotaWarning(f.ctx, f.owner)

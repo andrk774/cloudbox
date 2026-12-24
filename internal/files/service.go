@@ -410,6 +410,11 @@ func (s *Service) checkWriteActor(ctx context.Context, q querier, owner int64, p
 
 // WriteFile записывает уже готовый временный файл (файл не удаляется — это забота вызывающего).
 func (s *Service) WriteFile(ctx context.Context, uid int64, parent *string, name string, f *os.File) (*Node, error) {
+	return s.WriteDAVFile(ctx, uid, parent, name, f, false)
+}
+
+// WriteDAVFile preserves If-None-Match across concurrent uploads at commit time.
+func (s *Service) WriteDAVFile(ctx context.Context, uid int64, parent *string, name string, f *os.File, createOnly bool) (*Node, error) {
 	if err := ValidateName(name); err != nil {
 		return nil, err
 	}
@@ -420,7 +425,7 @@ func (s *Service) WriteFile(ctx context.Context, uid int64, parent *string, name
 	if err != nil {
 		return nil, err
 	}
-	return s.writeSpooled(ctx, uid, parent, name, sp, WriteOpts{})
+	return s.writeSpooled(ctx, uid, parent, name, sp, WriteOpts{CreateOnly: createOnly})
 }
 
 func (s *Service) writeSpooled(ctx context.Context, uid int64, parent *string, name string, sp *spooled, o WriteOpts) (*Node, error) {

@@ -7,10 +7,14 @@
 package main
 
 import (
+	"context"
 	"flag"
+	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"os/signal"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -26,22 +30,86 @@ func main() {
 	watch := flag.Duration("watch", 0, "повторять синхронизацию с этим интервалом (например 30s); 0 — один раз")
 	dry := flag.Bool("dry-run", false, "только показать, что будет сделано")
 	approval := flag.String("approve-deletions", "", "подтвердить конкретный план массового удаления по токену из ошибки; только один проход")
+	mango := flag.Bool("mango-id", false, "войти через системный браузер с Mango ID")
+	projects := flag.Bool("projects", false, "выделить папки проектов Mango для этого профиля и включить синхронизацию каждые 30 секунд")
 	flag.Parse()
+	if *projects {
+		if *dry {
+			log.Fatal("Для проверки без создания папок укажите -mango-id, -local и -remote вместо -projects")
+		}
+		*mango = true
+		if *local == "" {
+			*local = "~/Mango Ecosystem"
+		}
+		if *remote == "/" {
+			*remote = "/Mango Ecosystem"
+		}
+		if *watch == 0 {
+			*watch = 30 * time.Second
+		}
+	}
 	if *approval != "" && *watch != 0 {
 		log.Fatal("подтверждение удалений допустимо только без -watch")
 	}
-	if *pass == "" {
+	if *mango {
+		if *server == "" || *local == "" || *pass != "" {
+			log.Fatal("укажите -server и -local без пароля")
+		}
+		name, token, profile, err := syncclient.BrowserLogin(context.Background(), *server, func(target string) error {
+			fmt.Println("Завершите вход в браузере. Адрес для этого компьютера:", target)
+			var cmd *exec.Cmd
+			switch runtime.GOOS {
+			case "windows":
+				cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", target)
+			case "darwin":
+				cmd = exec.Command("open", target)
+			default:
+				cmd = exec.Command("xdg-open", target)
+			}
+			if cmd.Start() == nil {
+				go cmd.Wait()
+			}
+			return nil
+		})
+		if err != nil {
+			log.Fatal(err)
+		}
+		if *user != "" && *user != name {
+			log.Fatal("В браузере выбран другой профиль")
+		}
+		*user, *pass = name, token
+		if *projects {
+			*local, err = syncclient.ProjectRoot(*local, *server, profile)
+			if err != nil {
+				log.Fatal(err)
+			}
+			log.Printf("Папка Mango для %s: %s", name, *local)
+		}
+	} else if *pass == "" {
 		*pass = os.Getenv("CLOUDBOX_PASSWORD")
 	}
 	if *server == "" || *user == "" || *pass == "" || *local == "" {
 		flag.Usage()
 		os.Exit(2)
 	}
-	s, err := syncclient.New(syncclient.Config{Server: *server, User: *user, Password: *pass, Local: *local, Remote: *remote, DryRun: *dry, DeleteApproval: *approval}, log.Printf)
+	s, err := syncclient.New(syncclient.Config{Server: *server, User: *user, Password: *pass, MangoID: *mango, Local: *local, Remote: *remote, DryRun: *dry, DeleteApproval: *approval}, log.Printf)
 	if err != nil {
 		log.Fatal(err)
 	}
 
+	dirty := make(chan struct{}, 1)
+	if *watch > 0 && !*dry {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go syncclient.Watch(ctx, syncclient.ExpandHome(*local), func() {
+			select {
+			case dirty <- struct{}{}:
+			default:
+			}
+		}, func(err error) {
+			log.Printf("Наблюдение за папкой недоступно. Остаётся проверка по таймеру. %v", err)
+		})
+	}
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 	for {
@@ -61,6 +129,7 @@ func main() {
 		select {
 		case <-stop:
 			return
+		case <-dirty:
 		case <-time.After(*watch):
 		}
 	}

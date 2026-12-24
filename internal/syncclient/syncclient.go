@@ -71,6 +71,7 @@ type remoteEntry struct {
 
 type client struct {
 	base, user, pass string
+	bearer           bool
 	http             *http.Client
 }
 
@@ -109,7 +110,7 @@ func (c *client) do(method, p string, body io.Reader, ctype string, out any) err
 	if err != nil {
 		return err
 	}
-	req.SetBasicAuth(c.user, c.pass)
+	c.authorize(req)
 	if ctype != "" {
 		req.Header.Set("Content-Type", ctype)
 	}
@@ -739,7 +740,7 @@ func (s *syncer) download(p string, r remoteEntry) error {
 		return err
 	}
 	req, _ := http.NewRequest("GET", s.c.base+"/api/files/"+r.ID+"/content", nil)
-	req.SetBasicAuth(s.c.user, s.c.pass)
+	s.c.authorize(req)
 	resp, err := s.c.http.Do(req)
 	if err != nil {
 		return err
@@ -874,6 +875,7 @@ type Config struct {
 	DeleteApproval string
 	Server         string // https://cloud.example.ru
 	User           string
+	MangoID        bool   // Password holds a revocable CloudBox session for this mode.
 	Password       string // пароль приложения из настроек CloudBox
 	Local          string // локальная папка (~ раскрывается)
 	Remote         string // папка на сервере, например /Документы
@@ -896,6 +898,11 @@ func New(cfg Config, logf func(format string, a ...any)) (*Syncer, error) {
 	if cfg.Server == "" || cfg.User == "" || cfg.Password == "" || cfg.Local == "" {
 		return nil, errors.New("укажите сервер, пользователя, пароль приложения и локальную папку")
 	}
+	if cfg.MangoID {
+		if err := validateOrigin(cfg.Server); err != nil {
+			return nil, err
+		}
+	}
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
@@ -912,7 +919,7 @@ func New(cfg Config, logf func(format string, a ...any)) (*Syncer, error) {
 	}
 	s := &syncer{
 		deleteApproval: cfg.DeleteApproval,
-		c:              &client{base: strings.TrimRight(cfg.Server, "/"), user: cfg.User, pass: cfg.Password, http: &http.Client{Timeout: 0}},
+		c:              &client{base: strings.TrimRight(cfg.Server, "/"), user: cfg.User, pass: cfg.Password, bearer: cfg.MangoID, http: &http.Client{CheckRedirect: noRedirect}},
 		local:          abs, remote: remote, dry: cfg.DryRun, log: logf,
 	}
 	s.loadState()
