@@ -208,6 +208,15 @@ func (s *Server) oidcBegin(w http.ResponseWriter, r *http.Request, linkUser int6
 			return
 		}
 	}
+	if ports, present := r.URL.Query()["desktop_port"]; present {
+		if len(ports) != 1 || mobileChallenge == "" || !validDesktopPort(ports[0]) {
+			writeErr(w, 400, "invalid desktop login")
+			return
+		}
+		// Dots cannot occur in the base64url state supplied by a mobile client.
+		// The port is stored in the single-use server transaction, never taken from the callback.
+		mobileState = "desktop." + ports[0] + "." + mobileState
+	}
 	state, nonce, verifier := secure.Token(16), secure.Token(16), secure.Token(32)
 	u, err := provider.AuthURL(r.Context(), state, nonce, verifier)
 	if err != nil {
@@ -223,8 +232,8 @@ func (s *Server) oidcBegin(w http.ResponseWriter, r *http.Request, linkUser int6
 		u = parsed.String()
 	}
 	val := state + "." + nonce + "." + verifier
-	if returnTo == "/docs/" {
-		val += ".docs"
+	if returnTo == "/docs/" || returnTo == "/ecosystem/" {
+		val += "." + strings.Trim(returnTo, "/")
 	}
 	if _, err := s.DB.ExecContext(r.Context(), `INSERT INTO oidc_transactions(state_hash,issuer,expires_at,link_user_id,link_session_hash,mobile_challenge,mobile_state) VALUES($1,$2,now()+interval '5 minutes',NULLIF($3,0),$4,$5,$6)`, secure.SHA256Hex(state), issuer, linkUser, linkSession, mobileChallenge, mobileState); err != nil {
 		writeErr(w, http.StatusServiceUnavailable, "cannot start authentication")

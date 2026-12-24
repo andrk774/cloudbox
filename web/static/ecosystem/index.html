@@ -1,0 +1,14 @@
+<!doctype html><html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Файлы проектов · Mango Ecosystem</title>
+<link rel="stylesheet" href="workspace.css"><script defer src="workspace.js"></script></head>
+<body><header><a class="brand" href="/">● Mango <span>Ecosystem</span></a><a href="/docs/">Docs ↗</a><a href="/">CloudBox ↗</a></header>
+<main><div id="login" hidden><h1>Файлы проектов</h1><p>Войдите в свой профиль CloudBox, чтобы открыть папки Mango.</p><a class="primary" id="signin" href="/api/auth/oidc/mango/start?return_to=%2Fecosystem%2F">Войти через Mango ID</a></div>
+<section id="area" hidden>
+<aside><label for="project">Проект</label><select id="project"></select><div id="nav"></div></aside>
+<article>
+<div class="title"><div><small id="profile"></small><h1 id="name"></h1></div><button class="primary" id="add">+ Добавить файлы</button><input type="file" multiple hidden id="file"></div>
+<p id="tip"></p><div class="tools"><input type="search" id="search" placeholder="Поиск в папке" aria-label="Поиск в папке"><button id="refresh">Обновить</button></div>
+<div id="list"></div>
+<footer>Папка на ПК обновляется, когда запущен Mango Sync. Вложенные папки открываются в CloudBox.</footer>
+</article></section><p id="status" role="status" aria-live="polite">Подключение…</p></main></body></html>

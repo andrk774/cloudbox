@@ -14,10 +14,10 @@ func oidcReturnTarget(query url.Values, allow bool) (string, bool) {
 	if !present {
 		return "/", true
 	}
-	if !allow || len(values) != 1 || values[0] != "/docs/" {
+	if !allow || len(values) != 1 || (values[0] != "/docs/" && values[0] != "/ecosystem/") {
 		return "", false
 	}
-	return "/docs/", true
+	return values[0], true
 }
 
 // The optional destination is covered by the same signature as the PKCE flow.
@@ -33,10 +33,10 @@ func parseOIDCFlowCookie(value, secret string) ([]string, string, bool) {
 	}
 	destination := "/"
 	if len(parts) == 5 {
-		if parts[3] != "docs" {
+		if parts[3] != "docs" && parts[3] != "ecosystem" {
 			return nil, "", false
 		}
-		destination = "/docs/"
+		destination = "/" + parts[3] + "/"
 	}
 	return parts[:3], destination, true
 }
