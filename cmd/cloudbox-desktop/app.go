@@ -131,6 +131,7 @@ func (a *App) loop() {
 		}
 	}()
 	timer := time.NewTimer(2 * time.Second) // первый проход вскоре после запуска
+	defer timer.Stop()
 	for {
 		select {
 		case <-a.quit:
@@ -150,12 +151,9 @@ func (a *App) loop() {
 				cancel()
 			}
 			current = dir
+			cancel = nil
 			if dir != "" {
-				var ctx context.Context
-				ctx, cancel = context.WithCancel(context.Background())
-				go syncclient.Watch(ctx, dir, a.SyncNow, func(err error) {
-					a.logf("Наблюдение недоступно, остаётся таймер. %v", err)
-				})
+				cancel = a.watchDir(dir)
 			}
 		}
 		a.mu.Unlock()
@@ -167,6 +165,16 @@ func (a *App) loop() {
 		}
 		timer.Reset(next)
 	}
+}
+
+// watchDir transfers ownership of the watcher to loop, which cancels it on
+// directory changes, pause and shutdown.
+func (a *App) watchDir(dir string) context.CancelFunc {
+	ctx, cancel := context.WithCancel(context.Background())
+	go syncclient.Watch(ctx, dir, a.SyncNow, func(err error) {
+		a.logf("Наблюдение недоступно, остаётся таймер. %v", err)
+	})
+	return cancel
 }
 
 func (a *App) syncOnce() {
