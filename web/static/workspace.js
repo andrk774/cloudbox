@@ -31,9 +31,14 @@ window.CloudWorkspace = (() => {
     const sort=h('select',{'aria-label':'Сортировка файлов',onchange:e=>{const [key,dir]=e.target.value.split(':');state.sort={key,dir:Number(dir)};drawList({...opts,noSort:false});}},...['name:1','name:-1','date:-1','date:1','size:-1','size:1'].map((v,i)=>h('option',{value:v},['Название: А–Я','Название: Я–А','Сначала новые','Сначала старые','Сначала большие','Сначала маленькие'][i])));sort.value=state.sort.key+':'+state.sort.dir;
     const main=h('section',{class:'cw-main'},h('div',{class:'cw-heading'},h('div',null,h('p',{class:'cw-eyebrow'},'ВАШЕ ОБЛАЧНОЕ ПРОСТРАНСТВО'),h('h1',null,title),h('p',null,'Файлы, идеи и важное — под рукой.')),h('button',{class:'cw-ai-launch',onclick:()=>node?show('ai'):openAssistant()},icon('spark'),'ИИ-помощник')),quick,controls,
       h('div',{class:'cw-list-heading'},h('label',null,selectAll,h('span',null,'Объектов: '+shown.length)),sort),body);
+    if(node&&!shown.some(n=>n.id===node.id)){
+      previewAbort?.abort();
+      node=null;
+      pane=null;
+    }
     panel=h('aside',{class:'cw-inspector'+(node?' has-file':''),'aria-label':'Панель файла'});
     els.content.classList.add('cw-content');els.content.replaceChildren(h('div',{class:'cw-workspace'},main,panel));
-    if(node&&all.some(n=>n.id===node.id))buildPanel();else{node=null;emptyPanel();}
+    if(node)buildPanel();else emptyPanel();
   }
   function tile(n,list){const card=h('article',{class:'cw-tile '+kind(n)+(state.selected.has(n.id)?' selected':''),oncontextmenu:e=>{e.preventDefault();nodeMenu(n,e.clientX,e.clientY,list);}});
     card.append(h('label',{class:'cw-tile-check'},h('input',{type:'checkbox','aria-label':'Выбрать '+n.name,checked:state.selected.has(n.id),onchange:e=>{e.target.checked?state.selected.add(n.id):state.selected.delete(n.id);drawList();}})),h('button',{class:'cw-tile-open',onclick:()=>n.is_dir?openNode(n,list):open(n)},h('div',{class:'cw-tile-art'},thumbIcon(n,256)),h('strong',{title:n.name},n.name),h('span',null,n.is_dir?'Папка':fmtSize(n.size))),h('button',{class:'cw-tile-more',title:'Действия с '+n.name,onclick:e=>{const r=e.currentTarget.getBoundingClientRect();nodeMenu(n,r.left-160,r.bottom,list);}},'⋯'));

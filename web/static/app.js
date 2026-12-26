@@ -463,49 +463,61 @@ async function viewFiles(parentId) {
   });
 }
 
-async function viewRecent() {
+// A slower request must never replace a newer route, even for two searches.
+async function loadFileList(url, options) {
+  const revision = routeRevision;
+  const items = await api('GET', url);
+  if (revision !== routeRevision) return;
+  state.items = items;
+  drawList(options);
+}
+
+function viewRecent() {
   setCrumbs([{ label: 'Недавние' }]);
-  state.items = await api('GET', '/api/recent');
-  drawList({ emptyText: 'Пока ничего нет.', noSort: true, showPath: true });
+  return loadFileList('/api/recent', { emptyText: 'Пока ничего нет.', noSort: true, showPath: true });
 }
 
-async function viewFavorites() {
+function viewFavorites() {
   setCrumbs([{ label: 'Избранное' }]);
-  state.items = await api('GET', '/api/favorites');
-  drawList({ emptyText: 'Отметьте файлы или папки звёздочкой ☆ — они появятся здесь.' });
+  return loadFileList('/api/favorites', { emptyText: 'Выберите «В избранное» в меню файла или папки.' });
 }
 
-async function viewShared() {
+function viewShared() {
   setCrumbs([{ label: 'Доступно мне' }]);
-  state.items = await api('GET', '/api/shared-with-me');
-  drawList({ emptyText: 'С вами пока никто не поделился файлами.', showOwner: true });
+  return loadFileList('/api/shared-with-me', { emptyText: 'С вами пока никто не поделился файлами.', showOwner: true });
 }
 
 async function viewTag(id) {
+  const revision = routeRevision;
   const tags = await api('GET', '/api/tags');
+  if (revision !== routeRevision) return;
   const t = tags.find(x => x.id === id);
   setCrumbs([{ label: 'Тег: ' + (t ? t.name : '?') }]);
-  state.items = await api('GET', `/api/tags/${id}/files`);
-  drawList({ emptyText: 'Нет файлов с этим тегом.' });
+  return loadFileList(`/api/tags/${id}/files`, { emptyText: 'Нет файлов с этим тегом.' });
 }
 
-async function viewSearch(q) {
+function viewSearch(q) {
   els.search.value = q;
   setCrumbs([{ label: 'Поиск: «' + q + '»' }]);
   els.content.replaceChildren(h('div', { class: 'empty' }, 'Ищу…'));
-  state.items = await api('GET', '/api/search?q=' + encodeURIComponent(q));
-  drawList({ emptyText: 'Ничего не найдено. Поиск идёт по именам и по тексту документов (TXT, Markdown, PDF, DOCX, XLSX, ODT…).', showPath: true, noSort: true });
+  return loadFileList('/api/search?q=' + encodeURIComponent(q), { emptyText: 'Ничего не найдено. Поиск идёт по именам и по тексту документов (TXT, Markdown, PDF, DOCX, XLSX, ODT…).', showPath: true, noSort: true });
 }
 
 async function openFileLink(id) {
+  const revision = routeRevision;
   // ссылка из уведомления: открыть папку файла и панель свойств
   try {
     const n = await api('GET', '/api/files/' + id);
+    if (revision !== routeRevision) return;
     history.replaceState(null, '', '#/files/' + (n.parent_id || ''));
     state.view = 'files';
     await viewFiles(n.parent_id || null);
-    detailsPanel(n, 'comments');
-  } catch (e) { report(e); location.hash = '#/files'; }
+    if (revision === routeRevision) detailsPanel(n, 'comments');
+  } catch (e) {
+    if (revision !== routeRevision) return;
+    report(e);
+    location.hash = '#/files';
+  }
 }
 
 function sortedItems() {
@@ -527,7 +539,6 @@ function drawList(opts = lastListOpts) {
   drawBaseList(opts);
 }
 function drawBaseList(opts = lastListOpts) {
-  lastListOpts = opts;
   const items = opts.noSort ? state.items : sortedItems();
   const kids = [];
   if (opts.banner) kids.push(h('div', { class: 'banner' }, '👥 ', opts.banner));
@@ -569,6 +580,21 @@ function thumbIcon(n, size = 128) {
   return icon;
 }
 
+async function toggleFavorite(n) {
+  const revision = routeRevision;
+  const favorite = !n.favorite;
+  try {
+    await api(favorite ? 'PUT' : 'DELETE', `/api/files/${n.id}/favorite`);
+    if (revision !== routeRevision) return;
+    n.favorite = favorite;
+    if (!favorite && state.view === 'favorites') {
+      state.selected.delete(n.id);
+      state.items = state.items.filter(item => item.id !== n.id);
+    }
+    drawList();
+  } catch (e) { report(e); }
+}
+
 function fileRow(n, opts, list) {
   const sub = [];
   if (opts.showPath && n.path) sub.push(n.path);
@@ -584,12 +610,9 @@ function fileRow(n, opts, list) {
   const box = h('input', { type: 'checkbox', 'aria-label': 'Выбрать ' + n.name, checked: state.selected.has(n.id),
     onclick: e => e.stopPropagation(),
     onchange: e => { e.target.checked ? state.selected.add(n.id) : state.selected.delete(n.id); drawList(); } });
-  const star = h('button', { class: 'icon-btn star' + (n.favorite ? ' on' : ''), title: n.favorite ? 'Убрать из избранного' : 'В избранное',
-    onclick: async e => {
-      e.stopPropagation();
-      try { await api(n.favorite ? 'DELETE' : 'PUT', `/api/files/${n.id}/favorite`); n.favorite = !n.favorite; drawList(); }
-      catch (ex) { report(ex); }
-    } }, n.favorite ? '★' : '☆');
+  const starLabel = n.favorite ? 'Убрать из избранного' : 'В избранное';
+  const star = h('button', { class: 'icon-btn star' + (n.favorite ? ' on' : ''), title: starLabel, 'aria-label': starLabel,
+    onclick: e => { e.stopPropagation(); toggleFavorite(n); } }, n.favorite ? '★' : '☆');
   const tr = h('tr', {
     class: state.selected.has(n.id) ? 'selected' : '', draggable: writable(n) ? 'true' : null,
     onclick: e => {
@@ -663,9 +686,7 @@ function nodeMenu(n, x, y, list) {
     { icon: '🔗', label: 'Поделиться', onClick: () => shareDialog(n) },
     { icon: '🏷️', label: 'Теги', onClick: () => detailsPanel(n, 'tags') },
     { icon: '💬', label: 'Комментарии', onClick: () => detailsPanel(n, 'comments') },
-    { icon: n.favorite ? '★' : '☆', label: n.favorite ? 'Убрать из избранного' : 'В избранное', onClick: async () => {
-      try { await api(n.favorite ? 'DELETE' : 'PUT', `/api/files/${n.id}/favorite`); n.favorite = !n.favorite; drawList(); } catch (e) { report(e); }
-    } });
+    { icon: n.favorite ? '★' : '☆', label: n.favorite ? 'Убрать из избранного' : 'В избранное', onClick: () => toggleFavorite(n) });
   if (w) items.push({ icon: '✏️', label: 'Переименовать', onClick: () => renameNode(n) }, { icon: '➡️', label: 'Переместить', onClick: () => moveDialog([n], false) });
   items.push({ icon: '📋', label: 'Копировать', onClick: () => moveDialog([n], true) });
   if (!n.is_dir) items.push({ icon: '🕓', label: 'Версии', onClick: () => detailsPanel(n, 'versions') });
