@@ -303,9 +303,38 @@ func TestSharedFileSearchAndTransfer(t *testing.T) {
 			t.Fatal(e)
 		}
 		s.Cfg.PublicURL = "http://127.0.0.1"
+		var sidecar *Server
+		if host := os.Getenv("CB_COMPAT_WEB"); host != "" {
+			// Local split-server fixture. Keep the old UI and calls separate.
+			hostFiles := http.FileServer(http.Dir(host))
+			shared := &Server{DB: d, Auth: s.Auth, Files: svc, Web: s.Web, Talk: &talk.Service{DB: d, Hub: talk.NewHub()}, Cfg: s.Cfg, connectionsHTTP: other.Client()}
+			sidecar = shared
+			defer shared.Talk.Hub.Close()
+			side := shared.SharingHandler(os.DirFS("../../web/compat"))
+			primary := handler
+			handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				p := r.URL.Path
+				switch {
+				case strings.HasPrefix(p, "/api/access/"), strings.HasPrefix(p, "/api/connections"),
+					strings.HasPrefix(p, "/api/user-shares"), p == "/api/shared-with-me",
+					strings.HasSuffix(p, "/access"), p == "/api/search" && r.URL.Query().Get("scope") == "shared",
+					p == "/app.js", p == "/app.css", p == "/workspace.js", p == "/views.js", p == "/share.js", p == "/talk.js", p == "/connections.js":
+					side.ServeHTTP(w, r)
+				case p == "/api/duplicates/summary":
+					writeJSON(w, 200, map[string]int{"count": 0})
+				case !strings.HasPrefix(p, "/api/") && !strings.HasPrefix(p, "/s/"):
+					hostFiles.ServeHTTP(w, r)
+				default:
+					primary.ServeHTTP(w, r)
+				}
+			})
+		}
 		server := httptest.NewServer(handler)
 		defer server.Close()
 		s.Cfg.PublicURL = server.URL
+		if sidecar != nil {
+			sidecar.Cfg.PublicURL = server.URL
+		}
 		cfg, e := json.Marshal(map[string]string{"base": server.URL, "alice": alice, "bob": bob, "id": doc1.ID})
 		check(e)
 		browser := exec.CommandContext(ctx, "node", "../../tools/test-share-clients.cjs")

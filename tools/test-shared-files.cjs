@@ -2,6 +2,7 @@
 const {chromium}=require('playwright');
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const base=path.resolve(__dirname,'../web/static'), out=process.argv[2];
+const host=process.env.CB_COMPAT_WEB;
 const fixture='http://127.0.0.1:15480';
 const node={id:'ab989f8f-b315-46dc-82c7-fe62e955c8fb',name:'Смета.txt',size:100,version_id:'v1',mime:'text/plain'};
 const other={...node,id:'53f3f678-f0cc-4d1b-b8c8-cf124cc01d4a',owner:'Автор',can_write:false,snippet:'Часть документа'};
@@ -13,15 +14,18 @@ async function scenario(browser,width){
  page.on('pageerror',e=>errors.push(e.message));
  let revoked=false,retry=true;
  await page.route('**/*', async r=>{
-   const req=r.request(),url=new URL(req.url()),p=url.pathname;
+   const req=r.request(),url=new URL(req.url()),p=url.pathname.replace(/^\/api\/access\/files\//,'/api/files/');
    const json=(object,status=200)=>r.fulfill({status,json:object});
    if(url.origin!==fixture) {errors.push(p);return r.abort();}
    if(!p.startsWith('/api/')){
-     const file=path.join(base,p==='/'?'index.html':p);
+     const file=path.join(host&&!['/connections.js','/talk.js'].includes(p)
+         ? (['/app.js','/app.css','/views.js','/workspace.js','/share.js'].includes(p)?path.resolve(base,'../compat'):host)
+         : base,p==='/'?'index.html':p);
      if(!fs.existsSync(file))return r.fulfill({status:404});
      if(p==='/app.js')return r.fulfill({contentType:'text/javascript',body:fs.readFileSync(file,'utf8').replace('Talk.start();','')});
      return r.fulfill({path:file});
    }
+   if(host&&p==='/api/duplicates/summary')return json({count:0});
    if(p==='/api/auth/status')return json({logged_in:true});
    if(p==='/api/me')return json({user:{username:'Tester'},unread:0,talk_unread:0});
    if(p==='/api/tags'||p==='/api/gallery')return json([]);

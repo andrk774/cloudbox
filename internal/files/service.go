@@ -25,12 +25,13 @@ import (
 )
 
 type Service struct {
-	DB          *sql.DB
-	St          storage.Storage
-	TmpDir      string
-	MaxVersions int
-	MaxUpload   int64          // байт
-	Loc         *time.Location // часовой пояс для дат EXIF без смещения
+	PreserveGrantID bool // Compatibility with existing document_reviews foreign keys.
+	DB              *sql.DB
+	St              storage.Storage
+	TmpDir          string
+	MaxVersions     int
+	MaxUpload       int64          // байт
+	Loc             *time.Location // часовой пояс для дат EXIF без смещения
 
 	kickOnce sync.Once
 	kick     chan struct{}

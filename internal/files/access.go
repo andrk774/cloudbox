@@ -257,17 +257,30 @@ func (s *Service) ShareUntil(ctx context.Context, owner int64, nodeID string, us
 	if groupID != nil {
 		target = "group_id"
 	}
+	// RLS hides expired grants from the existing runtime. Only an explicit
+	// renewal may reactivate the exact owner/node/recipient with its reviews.
+	conflict := "DO NOTHING"
+	if !s.PreserveGrantID {
+		conflict = `DO UPDATE SET id=EXCLUDED.id,can_write=EXCLUDED.can_write,
+       expires_at=EXCLUDED.expires_at,created_at=now() WHERE user_shares.expires_at <= now()`
+	}
 	result, err := s.DB.ExecContext(ctx, `INSERT INTO user_shares
-		(id, node_id, owner_id, user_id, group_id, can_write, expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7)
-		ON CONFLICT (node_id,`+target+`) WHERE `+target+` IS NOT NULL DO UPDATE
-		SET id=EXCLUDED.id,can_write=EXCLUDED.can_write,expires_at=EXCLUDED.expires_at,created_at=now()
-		WHERE user_shares.expires_at <= now()`,
+        (id,node_id,owner_id,user_id,group_id,can_write,expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7)
+        ON CONFLICT (node_id,`+target+`) WHERE `+target+` IS NOT NULL `+conflict,
 		id, n.ID, owner, userID, groupID, canWrite, expires)
 	if err == nil {
 		if count, e := result.RowsAffected(); e != nil {
 			return nil, e
 		} else if count == 0 {
-			return nil, ErrShared
+			if !s.PreserveGrantID {
+				return nil, ErrShared
+			}
+			var grant sql.NullString
+			err = s.DB.QueryRowContext(ctx, `SELECT public.cb_renew_expired_grant($1,$2,$3,$4,$5,$6)`, n.ID, owner, userID, groupID, canWrite, expires).Scan(&grant)
+			if err == nil && !grant.Valid {
+				return nil, ErrShared
+			}
+			id = grant.String
 		}
 	}
 	if isUniqueViolation(err) {

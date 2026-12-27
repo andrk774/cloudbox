@@ -82,15 +82,7 @@ func (s *Server) Handler() http.Handler {
 	h := mux.HandleFunc
 	h("POST /api/diagnostics/events", s.need(s.diagnosticEvent))
 	h("POST /api/auth/mobile/exchange", s.exchangeMobileLogin)
-	h("GET /api/connections", s.need(s.connectionList))
-	h("POST /api/connections/{provider}/start", s.need(s.connectionStart))
-	h("GET /api/connections/{provider}/callback", s.need(s.connectionCallback))
-	h("DELETE /api/connections/{provider}", s.need(s.connectionDelete))
-	h("GET /api/connections/{provider}/events", s.need(s.connectionEvents))
-	h("GET /api/connections/{provider}/{kind}", s.need(s.connectionData))
-	h("GET /api/connections/{provider}/chats/{id}/messages", s.need(s.connectionMessages))
-	h("POST /api/connections/{provider}/chats/{id}/messages", s.need(s.connectionMessages))
-	h("POST /api/connections/{provider}/chats/{id}/files", s.need(s.connectionFiles))
+	s.sharingRoutes(mux)
 
 	// --- авторизация
 	h("GET /api/auth/status", s.authStatus)
@@ -154,7 +146,6 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/duplicates", s.need(s.duplicates))
 	h("GET /api/files/{id}/compare", s.need(s.compareVersions))
 	h("POST /api/files/{id}/versions/{vid}/restore", s.need(s.restoreVersion))
-	h("GET /api/files/{id}/access", s.need(s.fileAccess))
 	h("PUT /api/files/{id}/favorite", s.need(s.setFavorite(true)))
 	h("DELETE /api/files/{id}/favorite", s.need(s.setFavorite(false)))
 	h("PUT /api/files/{id}/tags", s.need(s.setNodeTags))
@@ -191,10 +182,6 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/shares", s.need(s.listShares))
 	h("POST /api/shares", s.need(s.createShare))
 	h("DELETE /api/shares/{id}", s.need(s.deleteShare))
-	h("POST /api/user-shares", s.need(s.createUserShare))
-	h("PATCH /api/user-shares/{id}", s.need(s.updateUserShare))
-	h("DELETE /api/user-shares/{id}", s.need(s.deleteUserShare))
-	h("GET /api/shared-with-me", s.need(s.sharedWithMe))
 	h("GET /api/directory", s.need(s.directory))
 
 	// --- журнал и уведомления

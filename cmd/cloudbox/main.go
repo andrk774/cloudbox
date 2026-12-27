@@ -77,8 +77,9 @@ func main() {
 		return
 	}
 
+	sharingOnly := os.Getenv("CB_SHARING_ONLY") == "true"
 	migrationCommand := len(os.Args) > 1 && os.Args[1] == "migrate"
-	database, err := db.OpenWithMigrations(ctx, cfg.DatabaseURL, migrationCommand || os.Getenv("CB_MIGRATE_ON_START") != "false")
+	database, err := db.OpenWithMigrations(ctx, cfg.DatabaseURL, migrationCommand || (!sharingOnly && os.Getenv("CB_MIGRATE_ON_START") != "false"))
 	if err != nil {
 		fatal(err)
 	}
@@ -111,46 +112,85 @@ func main() {
 
 	fileSvc := &files.Service{DB: database, St: st, TmpDir: cfg.TmpDir, MaxVersions: cfg.MaxVersions,
 		MaxUpload: cfg.MaxUploadMB << 20, Loc: loc}
-	pimSvc := &pim.Service{DB: database, Loc: loc}
-	srv := &api.Server{
-		Errors: reporter,
-		Cfg:    cfg, DB: database, Auth: authSvc, Files: fileSvc, PIM: pimSvc, Web: web.FS(),
-		Talk:   talkService(database, cfg),
-		Mail:   mailService(database, cfg),
-		ICE:    talk.ICEConfig{STUN: talk.SplitList(cfg.STUNURLs), TURN: talk.SplitList(cfg.TURNURLs), Secret: cfg.TURNSecret},
-		DAV:    &dav.Handler{Auth: authSvc, Files: fileSvc, TmpDir: cfg.TmpDir},
-		PIMDAV: &pim.Handler{Auth: authSvc, Svc: pimSvc},
-		WOPI: &wopi.Server{Files: fileSvc, Cfg: wopi.Config{EditorURL: cfg.WOPIEditorURL, DiscoveryURL: cfg.WOPIDiscoveryURL,
-			HostURL: cfg.WOPIHostURL, Secret: cfg.Secret}},
-	}
-	if engineURL := os.Getenv("CB_DOCS_ENGINE_URL"); engineURL != "" {
-		publicURL := strings.TrimRight(cfg.PublicURL, "/")
-		enginePublicURL := strings.TrimRight(os.Getenv("CB_DOCS_ENGINE_PUBLIC_URL"), "/")
-		if e := mangodocs.ValidateOrigins(publicURL, enginePublicURL); e != nil {
-			fatal(e)
+	var srv *api.Server
+	var handler http.Handler
+	if sharingOnly {
+		if cfg.SecretGenerated {
+			fatal(errors.New("CB_SECRET must match the primary CloudBox"))
 		}
-		callbackBase := strings.TrimRight(os.Getenv("CB_DOCS_CALLBACK_BASE"), "/")
-		if callbackBase == "" {
-			fatal(errors.New("CB_DOCS_CALLBACK_BASE is required"))
+		if err := db.CheckSharingRuntime(ctx, database); err != nil {
+			fatal(err)
 		}
-		engine, e := mangodocs.NewOnlyOffice(mangodocs.EngineConfig{InternalURL: engineURL, CallbackBaseURL: callbackBase, Secret: os.Getenv("CB_DOCS_JWT_SECRET"), MaxFileBytes: mangodocs.MaxDocumentBytes})
-		if e != nil {
-			fatal(e)
+		fileSvc.PreserveGrantID = true
+		srv = &api.Server{Errors: reporter, Cfg: cfg, DB: database, Auth: authSvc, Files: fileSvc, Web: web.FS(), Talk: &talk.Service{DB: database, Hub: talk.NewHub()}}
+		handler = srv.SharingHandler(web.SharingFS())
+	} else {
+		pimSvc := &pim.Service{DB: database, Loc: loc}
+		srv = &api.Server{
+			Errors: reporter,
+			Cfg:    cfg, DB: database, Auth: authSvc, Files: fileSvc, PIM: pimSvc, Web: web.FS(),
+			Talk:   talkService(database, cfg),
+			Mail:   mailService(database, cfg),
+			ICE:    talk.ICEConfig{STUN: talk.SplitList(cfg.STUNURLs), TURN: talk.SplitList(cfg.TURNURLs), Secret: cfg.TURNSecret},
+			DAV:    &dav.Handler{Auth: authSvc, Files: fileSvc, TmpDir: cfg.TmpDir},
+			PIMDAV: &pim.Handler{Auth: authSvc, Svc: pimSvc},
+			WOPI: &wopi.Server{Files: fileSvc, Cfg: wopi.Config{EditorURL: cfg.WOPIEditorURL, DiscoveryURL: cfg.WOPIDiscoveryURL,
+				HostURL: cfg.WOPIHostURL, Secret: cfg.Secret}},
 		}
-		srv.Docs = &mangodocs.Service{DB: database, Storage: fileSvc, Engine: engine, Identity: srv.DocsIdentity,
-			SessionValid: srv.DocsSessionValid, InternalURL: engineURL, CallbackBaseURL: callbackBase,
-			PublicURL: publicURL, EnginePublicURL: enginePublicURL}
-		go srv.Docs.Run(ctx)
-	}
-	if key := os.Getenv("CB_FCM_CREDENTIALS_FILE"); key != "" {
-		sender, err := push.New(ctx, key)
-		if err != nil {
-			slog.Warn("FCM disabled: invalid service account configuration")
-		} else {
-			srv.Push = sender
-			go srv.RunPush(ctx)
-			slog.Info("FCM sender enabled")
+		if engineURL := os.Getenv("CB_DOCS_ENGINE_URL"); engineURL != "" {
+			publicURL := strings.TrimRight(cfg.PublicURL, "/")
+			enginePublicURL := strings.TrimRight(os.Getenv("CB_DOCS_ENGINE_PUBLIC_URL"), "/")
+			if e := mangodocs.ValidateOrigins(publicURL, enginePublicURL); e != nil {
+				fatal(e)
+			}
+			callbackBase := strings.TrimRight(os.Getenv("CB_DOCS_CALLBACK_BASE"), "/")
+			if callbackBase == "" {
+				fatal(errors.New("CB_DOCS_CALLBACK_BASE is required"))
+			}
+			engine, e := mangodocs.NewOnlyOffice(mangodocs.EngineConfig{InternalURL: engineURL, CallbackBaseURL: callbackBase, Secret: os.Getenv("CB_DOCS_JWT_SECRET"), MaxFileBytes: mangodocs.MaxDocumentBytes})
+			if e != nil {
+				fatal(e)
+			}
+			srv.Docs = &mangodocs.Service{DB: database, Storage: fileSvc, Engine: engine, Identity: srv.DocsIdentity,
+				SessionValid: srv.DocsSessionValid, InternalURL: engineURL, CallbackBaseURL: callbackBase,
+				PublicURL: publicURL, EnginePublicURL: enginePublicURL}
+			go srv.Docs.Run(ctx)
 		}
+		if key := os.Getenv("CB_FCM_CREDENTIALS_FILE"); key != "" {
+			sender, err := push.New(ctx, key)
+			if err != nil {
+				slog.Warn("FCM disabled: invalid service account configuration")
+			} else {
+				srv.Push = sender
+				go srv.RunPush(ctx)
+				slog.Info("FCM sender enabled")
+			}
+		}
+		if cfg.OIDCIssuer != "" {
+			srv.OIDC = oidc.New(oidc.Config{Issuer: cfg.OIDCIssuer, ClientID: cfg.OIDCClientID, ClientSecret: cfg.OIDCClientSecret,
+				RedirectURL: cfg.PublicURL + "/api/auth/oidc/callback"})
+			slog.Info("вход через OIDC включён", "issuer", cfg.OIDCIssuer)
+		}
+		if cfg.MangoIssuer != "" {
+			srv.MangoOIDC = oidc.New(oidc.Config{Issuer: cfg.MangoIssuer, ClientID: cfg.MangoClientID, ClientSecret: cfg.MangoClientSecret, RedirectURL: cfg.PublicURL + "/api/auth/oidc/mango/callback"})
+		}
+		for prefix, provider := range map[string]*oidc.Provider{"CB_OIDC": srv.OIDC, "CB_MANGO": srv.MangoOIDC} {
+			if provider != nil {
+				if err := provider.ConfigurePrivateIssuer(os.Getenv(prefix+"_PINNED_IPS"), os.Getenv(prefix+"_CA_FILE")); err != nil {
+					log.Fatal(err)
+				}
+			}
+		}
+		if cfg.WOPIEditorURL != "" {
+			slog.Info("онлайн-редактор", "url", cfg.WOPIEditorURL)
+		}
+
+		go background(ctx, cfg, authSvc, fileSvc)
+		go fileSvc.RunIndexer(ctx)
+		go fileSvc.BackfillMedia(ctx)
+		go backup.Scheduled(ctx, cfg.DatabaseURL, database, st, cfg.BackupDir, cfg.BackupHour, cfg.BackupKeep, cfg.TmpDir)
+
+		handler = srv.Handler()
 	}
 	if cfg.RedisURL != "" {
 		// Redis setup below is independent of push delivery.
@@ -164,33 +204,9 @@ func main() {
 		}
 		srv.SharedLimiter = lim
 	}
-	if cfg.OIDCIssuer != "" {
-		srv.OIDC = oidc.New(oidc.Config{Issuer: cfg.OIDCIssuer, ClientID: cfg.OIDCClientID, ClientSecret: cfg.OIDCClientSecret,
-			RedirectURL: cfg.PublicURL + "/api/auth/oidc/callback"})
-		slog.Info("вход через OIDC включён", "issuer", cfg.OIDCIssuer)
-	}
-	if cfg.MangoIssuer != "" {
-		srv.MangoOIDC = oidc.New(oidc.Config{Issuer: cfg.MangoIssuer, ClientID: cfg.MangoClientID, ClientSecret: cfg.MangoClientSecret, RedirectURL: cfg.PublicURL + "/api/auth/oidc/mango/callback"})
-	}
-	for prefix, provider := range map[string]*oidc.Provider{"CB_OIDC": srv.OIDC, "CB_MANGO": srv.MangoOIDC} {
-		if provider != nil {
-			if err := provider.ConfigurePrivateIssuer(os.Getenv(prefix+"_PINNED_IPS"), os.Getenv(prefix+"_CA_FILE")); err != nil {
-				log.Fatal(err)
-			}
-		}
-	}
-	if cfg.WOPIEditorURL != "" {
-		slog.Info("онлайн-редактор", "url", cfg.WOPIEditorURL)
-	}
-
-	go background(ctx, cfg, authSvc, fileSvc)
-	go fileSvc.RunIndexer(ctx)
-	go fileSvc.BackfillMedia(ctx)
-	go backup.Scheduled(ctx, cfg.DatabaseURL, database, st, cfg.BackupDir, cfg.BackupHour, cfg.BackupKeep, cfg.TmpDir)
-
 	httpSrv := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           srv.Handler(),
+		Handler:           handler,
 		ReadHeaderTimeout: 15 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		// ReadTimeout/WriteTimeout не задаём: большие загрузки и скачивания могут идти часами
@@ -205,11 +221,15 @@ func main() {
 		defer cancel()
 		httpSrv.Shutdown(shCtx)
 	}()
-	if n, _ := authSvc.CountUsers(ctx); n == 0 {
-		slog.Info("пользователей нет — откройте адрес и зарегистрируйте администратора", "url", cfg.PublicURL)
+	if sharingOnly {
+		slog.Info("CloudBox sharing API", "listen", cfg.Listen)
+	} else {
+		if n, _ := authSvc.CountUsers(ctx); n == 0 {
+			slog.Info("пользователей нет — откройте адрес и зарегистрируйте администратора", "url", cfg.PublicURL)
+		}
+		slog.Info("CloudBox запущен", "listen", cfg.Listen, "webdav", cfg.PublicURL+"/dav/", "caldav", cfg.PublicURL+"/caldav/",
+			"encryption", cfg.EncryptionKey != "")
 	}
-	slog.Info("CloudBox запущен", "listen", cfg.Listen, "webdav", cfg.PublicURL+"/dav/", "caldav", cfg.PublicURL+"/caldav/",
-		"encryption", cfg.EncryptionKey != "")
 	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fatal(err)
 	}
