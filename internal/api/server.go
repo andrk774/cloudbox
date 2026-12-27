@@ -90,6 +90,7 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/connections/{provider}/{kind}", s.need(s.connectionData))
 	h("GET /api/connections/{provider}/chats/{id}/messages", s.need(s.connectionMessages))
 	h("POST /api/connections/{provider}/chats/{id}/messages", s.need(s.connectionMessages))
+	h("POST /api/connections/{provider}/chats/{id}/files", s.need(s.connectionFiles))
 
 	// --- авторизация
 	h("GET /api/auth/status", s.authStatus)

@@ -38,8 +38,11 @@ class Node {
   final DateTime updatedAt;
   final bool e2e; // зашифрованная папка: её открывает только веб-интерфейс
   final bool favorite;
+  final String? owner;
+  final bool? canWrite;
+  final String? snippet;
   Node({required this.id, this.parentId, required this.name, required this.isDir, required this.size, required this.mime,
-      required this.updatedAt, this.e2e = false, this.favorite = false});
+      required this.updatedAt, this.e2e = false, this.favorite = false, this.owner, this.canWrite, this.snippet});
 
   factory Node.fromJson(Map<String, dynamic> j) => Node(
         id: j['id'] as String,
@@ -51,6 +54,9 @@ class Node {
         updatedAt: DateTime.tryParse(j['updated_at'] as String? ?? '') ?? DateTime.fromMillisecondsSinceEpoch(0),
         e2e: j['e2e'] as bool? ?? false,
         favorite: j['favorite'] as bool? ?? false,
+        owner: j['owner'] as String?,
+        canWrite: j['can_write'] as bool?,
+        snippet: j['snippet'] as String?,
       );
 
   bool get isImage => mime.startsWith('image/');
@@ -62,7 +68,8 @@ class Listing {
   final List<Node> items;
   final List<Node> breadcrumbs;
   final bool canWrite;
-  Listing(this.items, this.breadcrumbs, this.canWrite);
+  final bool shared;
+  Listing(this.items, this.breadcrumbs, this.canWrite, {this.shared = false});
 }
 
 const chunkSize = 8 << 20; // как в веб-интерфейсе и клиенте синхронизации
@@ -184,12 +191,15 @@ class CloudBoxApi {
   Future<Listing> list(String? parent) async {
     final d = await _json('GET', '/api/files', query: {'parent': ?parent}) as Map<String, dynamic>;
     List<Node> nodes(String k) => ((d[k] as List?) ?? []).map((e) => Node.fromJson(e as Map<String, dynamic>)).toList();
-    return Listing(nodes('items'), nodes('breadcrumbs'), d['can_write'] as bool? ?? true);
+    return Listing(nodes('items'), nodes('breadcrumbs'), d['can_write'] as bool? ?? true,
+        shared: d['shared_by'] != null);
   }
 
-  Future<List<Node>> search(String q) async {
-    final d = await _json('GET', '/api/search', query: {'q': q}) as List;
-    return d.map((e) => Node.fromJson(e as Map<String, dynamic>)).toList();
+  Future<List<Node>> search(String q, {bool shared = false}) async {
+    final d = await _json('GET', '/api/search', query: {'q': q, if (shared) 'scope': 'shared'}) as List;
+    final nodes = d.map((e) => Node.fromJson(e as Map<String, dynamic>));
+    // Older servers ignored scope. Never label one's own files as shared.
+    return nodes.where((n) => !shared || n.owner != null).toList();
   }
 
   Future<Node> mkdir(String? parent, String name) async =>

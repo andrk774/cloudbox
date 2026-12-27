@@ -43,6 +43,32 @@ function thumb(n) {
 
 const logo = () => h('div', { class: 'logo' }, h('div', { class: 'logo-mark' }, '☁'), 'CloudBox');
 
+// A public URL is independent from a signed-in CloudBox grant.
+let currentInfo=null, polling=false, expiryTimer;
+function hideShare(text) {
+  currentInfo=null;
+  clearTimeout(expiryTimer);
+  root.replaceChildren(logo(),h('div',{class:'empty',role:'status'},text),
+    h('button',{class:'btn',onclick:start},'Проверить снова'));
+  document.title='CloudBox';
+}
+async function recheckShare(){
+  if(!currentInfo || polling || document.hidden) return;
+  const before=currentInfo;
+  polling=true;
+  try {
+    const info=await get(base);
+    if (currentInfo!==before) return;
+    if(!info.authorized) {hideShare('Требуется пароль'); return askPassword(info);}
+    if(info.node?.version_id!==before.node?.version_id) await start();
+  } catch(e) {
+    if (currentInfo===before) hideShare(e.status===404?'Ссылка отозвана или срок действия истёк.':'Не удалось проверить доступ.');
+  } finally {polling=false;}
+}
+setInterval(recheckShare,10000);
+window.addEventListener('focus',recheckShare);
+document.addEventListener('visibilitychange',recheckShare);
+
 async function start() {
   let info;
   try { info = await get(base); }
@@ -51,6 +77,10 @@ async function start() {
     return;
   }
   if (!info.authorized) return askPassword(info);
+  currentInfo=info;
+  clearTimeout(expiryTimer);
+  const ttl=Date.parse(info.expires_at)-Date.now();
+  if (ttl>0 && ttl<2147483000) expiryTimer=setTimeout(recheckShare,ttl+50);
   if (info.is_dir) return showDir(info, null);
   showFile(info);
 }
@@ -72,7 +102,7 @@ function showFile(info) {
   const src = base + '/content?inline=1';
   let media = null;
   const m = n.mime || '';
-  if (/^image\/(png|jpe?g|gif|webp|bmp|avif)$/.test(m)) { media = h('img', { src: base + '/thumb?s=1024', alt: n.name }); media.onerror = () => { media.src = src; }; }
+  if (/^image\/(png|jpe?g|gif|webp|bmp|avif)$/.test(m)) { media = h('img', { src: base + '/thumb?s=1024', alt: n.name }); media.onerror = () => { media.onerror=null; media.src = src; }; }
   else if (m.startsWith('video/')) media = h('video', { src, controls: true });
   else if (m.startsWith('audio/')) media = h('audio', { src, controls: true });
   root.replaceChildren(
@@ -88,7 +118,8 @@ function showFile(info) {
 async function showDir(info, dirId) {
   let d;
   try { d = await get(base + '/list' + (dirId ? '?dir=' + dirId : '')); }
-  catch (e) { if (e.status === 401) return askPassword(info); toast(e.message, true); return; }
+  catch (e) { if(currentInfo===info) { hideShare(e.message); if (e.status===401) return askPassword(info); } return; }
+  if (currentInfo!==info) return;
   const cur = d.breadcrumbs[d.breadcrumbs.length - 1];
   const crumbs = h('div', { class: 'crumbs', style: 'margin-bottom:12px' });
   d.breadcrumbs.forEach((c, i) => {

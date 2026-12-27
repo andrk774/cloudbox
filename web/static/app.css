@@ -553,3 +553,17 @@ table.files td { padding-top: 11px; padding-bottom: 11px; }
 @media (prefers-reduced-motion:reduce) {
   .btn, .sidebar { transition:none; }
 }
+
+.file-search { display:flex; gap:6px; align-items:center; flex:0 1 auto; min-width:0; }
+.file-search .search-scope { flex:none; width:auto; max-width:52%; }
+.topbar .file-search input.search { min-width:0; }
+@media(max-width:760px) {
+  .topbar .file-search { flex-basis:100%; order:5; }
+  .topbar .file-search input.search { width:auto; flex:1; }
+}
+
+.gallery-upload { display:grid; gap:12px; }
+.gallery-upload label, .gallery-upload .hint { margin:0; }
+.gallery-upload input[type=file] { max-width:100%; }
+.gallery-upload input::file-selector-button { border:1px solid var(--line); background:var(--bg); color:var(--text); border-radius:8px; padding:8px 12px; font:inherit; margin-right:8px; cursor:pointer; }
+.gallery-upload .btn { justify-self:start; }

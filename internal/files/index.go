@@ -110,26 +110,60 @@ func (s *Service) indexOne(ctx context.Context, id string) error {
 
 // Search ищет по имени (подстрока) и по содержимому (морфология русского языка).
 func (s *Service) Search(ctx context.Context, uid int64, q string) ([]Node, error) {
+	return s.search(ctx, uid, q, false)
+}
+
+// SearchShared limits matching and snippets to the recipient's current grants.
+// Membership and descendants are resolved within the same database snapshot.
+func (s *Service) SearchShared(ctx context.Context, uid int64, q string) ([]Node, error) {
+	return s.search(ctx, uid, q, true)
+}
+
+func (s *Service) search(ctx context.Context, uid int64, q string, shared bool) ([]Node, error) {
 	q = strings.TrimSpace(q)
 	if q == "" {
 		return []Node{}, nil
 	}
 	like := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q)
+	// C-locale clusters do not case-fold Cyrillic in ILIKE.
+	name := "n.name"
+	if strings.ContainsAny(strings.ToLower(q), "абвгдеёжзийклмнопрстуфхцчшщъыьэюя") {
+		name = `translate(n.name, 'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ', 'абвгдеёжзийклмнопрстуфхцчшщъыьэюя')`
+		like = strings.ToLower(like)
+	}
+	visible, access, owner := "", "WHERE n.owner_id=$1", "''::text, false"
+	if shared {
+		// UNION bounds the number of rows per node to two, even when
+		// overlapping shares grant different permissions to the same user.
+		visible = `RECURSIVE visible(id,owner_id,can_write) AS (
+			SELECT n.id,n.owner_id,us.can_write FROM user_shares us
+			JOIN nodes n ON n.id=us.node_id AND n.owner_id=us.owner_id
+			WHERE n.owner_id<>$1 AND n.deleted_at IS NULL AND NOT n.e2e
+				AND (us.expires_at IS NULL OR us.expires_at > now())
+				AND (us.user_id=$1 OR us.group_id IN (SELECT group_id FROM group_members WHERE user_id=$1))
+			UNION
+			SELECT n.id,n.owner_id,v.can_write FROM visible v
+			JOIN nodes n ON n.parent_id=v.id AND n.owner_id=v.owner_id
+			WHERE n.deleted_at IS NULL AND NOT n.e2e
+		), grants AS (SELECT id,bool_or(can_write) AS can_write FROM visible GROUP BY id), `
+		access = "JOIN grants g ON g.id=n.id JOIN users u ON u.id=n.owner_id WHERE n.owner_id<>$1"
+		owner = "u.username, g.can_write"
+	}
 	rows, err := s.DB.QueryContext(ctx, `
-		WITH tq AS (SELECT websearch_to_tsquery('russian', $3) AS r, websearch_to_tsquery('simple', $3) AS s)
+		WITH `+visible+`tq AS (SELECT websearch_to_tsquery('russian', $3) AS r, websearch_to_tsquery('simple', $3) AS s)
 		SELECT `+nodeColsP("n")+`,
 		       CASE WHEN t.tsv IS NOT NULL AND (t.tsv @@ tq.r OR t.tsv @@ tq.s) THEN (
 		            SELECT CASE WHEN position('«' in h.ru) > 0 THEN h.ru ELSE h.si END FROM (SELECT
 		              ts_headline('russian', left(t.content, 100000), tq.r, 'StartSel=«, StopSel=», MaxWords=18, MinWords=8, MaxFragments=1') AS ru,
 		              ts_headline('simple', left(t.content, 100000), tq.r || tq.s, 'StartSel=«, StopSel=», MaxWords=18, MinWords=8, MaxFragments=1') AS si
 		            ) h) ELSE '' END AS snippet,
-		       (n.name ILIKE '%' || $2 || '%') AS name_hit,
-		       COALESCE(ts_rank(t.tsv, tq.r), 0) AS rank
+		       (`+name+` ILIKE '%' || $2 || '%') AS name_hit,
+		       COALESCE(ts_rank(t.tsv, tq.r), 0) AS rank, `+owner+`
 		FROM nodes n CROSS JOIN tq
-		LEFT JOIN node_text t ON t.node_id = n.id
-		WHERE n.owner_id=$1 AND n.deleted_at IS NULL AND NOT n.e2e
-		  AND (n.name ILIKE '%' || $2 || '%' OR (t.tsv IS NOT NULL AND (t.tsv @@ tq.r OR t.tsv @@ tq.s)))
-		ORDER BY name_hit DESC, n.is_dir DESC, rank DESC, n.updated_at DESC
+		LEFT JOIN node_text t ON t.node_id=n.id AND t.version_id=n.current_version_id
+		`+access+` AND n.deleted_at IS NULL AND NOT n.e2e
+		  AND (`+name+` ILIKE '%' || $2 || '%' OR (t.tsv IS NOT NULL AND (t.tsv @@ tq.r OR t.tsv @@ tq.s)))
+		ORDER BY name_hit DESC, n.is_dir DESC, rank DESC, n.updated_at DESC, n.id
 		LIMIT 200`, uid, like, q)
 	if err != nil {
 		return nil, err
@@ -137,16 +171,21 @@ func (s *Service) Search(ctx context.Context, uid int64, q string) ([]Node, erro
 	defer rows.Close()
 	out := []Node{}
 	for rows.Next() {
-		var snippet string
+		var snippet, ownerName string
+		var writable bool
 		var nameHit bool
 		var rank float64
 		n, err := scanNode(scanFunc(func(dest ...any) error {
-			return rows.Scan(append(dest, &snippet, &nameHit, &rank)...)
+			return rows.Scan(append(dest, &snippet, &nameHit, &rank, &ownerName, &writable)...)
 		}))
 		if err != nil {
 			return nil, err
 		}
 		n.Snippet = snippet
+		if shared {
+			n.ParentID = nil
+			n.OwnerName, n.CanWrite = ownerName, &writable
+		}
 		out = append(out, *n)
 	}
 	return out, rows.Err()

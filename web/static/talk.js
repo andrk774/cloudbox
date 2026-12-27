@@ -26,6 +26,7 @@ Talk.connect = function () {
   const on = (type, fn) => es.addEventListener(type, e => { try { fn(JSON.parse(e.data)); } catch (err) { console.error('talk', type, err); } });
   on('hello', d => {
     const reconnected = Talk.peer && Talk.peer !== d.peer;
+    if (reconnected) window.dispatchEvent(new Event('cloudbox-access-changed'));
     Talk.peer = d.peer;
     Talk.setUnread(d.unread);
     Talk.calls = {};
@@ -34,6 +35,7 @@ Talk.connect = function () {
     if (reconnected && Call.room) Call.hangup('Связь с сервером прервалась — звонок завершён');
     Talk.refreshView();
   });
+  on('access_changed', () => window.dispatchEvent(new Event('cloudbox-access-changed')));
   on('message', m => Talk.onMessage(m));
   on('room', () => Talk.refreshView());
   on('room_removed', d => {

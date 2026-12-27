@@ -44,6 +44,66 @@ async function viewShares() {
 }
 
 // ---------- галерея ----------
+// Root-level folders are albums. Their access list has no inherited grants.
+async function galleryUpload() {
+  const data=await api('GET','/api/files');
+  const folders=data.items.filter(n=>n.is_dir && !n.e2e);
+  const album=h('select',{'aria-label':'Альбом'},h('option',{value:''},'Только я · корень хранилища'),
+    h('option',{value:'new'},'Новый личный альбом'),folders.map(n=>h('option',{value:n.id},n.name)));
+  const name=h('input',{type:'text',placeholder:'Название альбома',hidden:true});
+  const photo=h('input',{type:'file',accept:'image/*,video/*','aria-label':'Фото или видео'});
+  const audience=h('p',{class:'hint',role:'status'});
+  const send=h('button',{class:'btn primary'},'Добавить в альбом');
+  let ticket=0;
+  const describe = async id => {
+    if (!id || id==='new') return 'Только вы';
+    const info=await api('GET','/api/files/'+encodeURIComponent(id)+'/access');
+    if (!info.owner) throw new Error('Загрузка доступна только в собственный альбом');
+    const people=[...info.user_shares.map(e=>Connections.grantLabel(e)),...(info.inherited||[]).map(e=>Connections.grantLabel(e,true))];
+    for(const link of info.links) {
+      if(link.expires_at && Date.parse(link.expires_at)<=Date.now()) continue;
+      people.push('все, у кого есть публичная ссылка'+(link.has_password?' и пароль':'')+' · '+
+        (link.allow_upload?'просмотр и загрузка':'просмотр')+' · '+Connections.until(link.expires_at));
+    }
+    return people.length?'Вы и '+people.join(', '):'Только вы';
+  };
+  const update=async()=>{
+    const current=++ticket;
+    name.hidden=album.value!=='new';
+    send.disabled=true;
+    audience.textContent='Проверяем доступ…';
+    try{
+      const text=await describe(album.value);
+      if (current!==ticket) return;
+      audience.textContent=text;
+      send.disabled=false;
+    }catch(e){if(current===ticket) audience.textContent=e.message;}
+  };
+  const dialog=modal({title:'Фото и видео',body:h('div',{class:'gallery-upload'},h('label',null,'Альбом',album),name,
+    h('strong',null,'Кто увидит файл'),audience,photo,send)});
+  album.onchange=update;
+  send.onclick=async()=>{
+    const file=photo.files[0], id=album.value;
+    if (!file || !/^(image|video)\//.test(file.type)) { toast('Выберите фото или видео',true);return; }
+    if (id==='new' && !name.value.trim()) { toast('Назовите альбом',true);return; }
+    send.disabled=album.disabled=photo.disabled=name.disabled=true;
+    try{
+      const title=id==='new'?name.value.trim():album.selectedOptions[0].textContent;
+      if(!await confirmDialog('Загрузить файл?',file.name+' → '+title+'. Аудитория · '+audience.textContent,'Загрузить',false) || !send.isConnected) return;
+      if(await describe(id)!==audience.textContent) {await update();toast('Права изменились. Проверьте аудиторию.',true);return;}
+      const parent=id==='new'?(await api('POST','/api/files/folder',{name:title})).id:id;
+      const q=new URLSearchParams({name:file.name,conflict:'rename'});
+      if(parent) q.set('parent',parent);
+      await api('POST','/api/files/upload?'+q,file);
+      dialog.close();
+      toast('Файл загружен');
+      if(state.view==='gallery') route();
+    }catch(e){report(e);}
+    finally{send.disabled=album.disabled=photo.disabled=name.disabled=false;}
+  };
+  await update();
+}
+
 async function viewGallery() {
   setCrumbs([{ label: 'Галерея' }]);
   els.content.classList.add('gallery-view');
@@ -51,7 +111,7 @@ async function viewGallery() {
   let done = false, loading = false;
   const wrap = h('div', { class: 'gallery' });
   const more = h('div', { class: 'hint', style: 'text-align:center;padding:20px' });
-  els.content.replaceChildren(wrap, more);
+  els.content.replaceChildren(h('button',{class:'btn primary',onclick:()=>galleryUpload().catch(report)},'Добавить фото или видео'),wrap, more);
   let lastMonth = '', grid = null;
   const monthName = d => d.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' });
   const add = batch => {
@@ -82,7 +142,7 @@ async function viewGallery() {
     const last = items[items.length - 1];
     const before = last ? '?before=' + encodeURIComponent(last.taken_at || last.created_at) : '';
     const batch = await api('GET', '/api/gallery' + before);
-    if (state.view !== 'gallery') return;
+    if (state.view !== 'gallery' || !wrap.isConnected) return;
     add(batch);
     done = batch.length < 300;
     more.textContent = items.length ? (done ? `Всего: ${items.length}` : '') : 'Фото и видео пока нет. Загрузите их в любую папку — здесь они соберутся по дате съёмки.';
@@ -90,7 +150,7 @@ async function viewGallery() {
   };
   await load();
   const io = new IntersectionObserver(es => { if (es[0].isIntersecting) load().catch(report); });
-  io.observe(more);
+  if (wrap.isConnected) { io.observe(more); Connections.cleanups.push(()=>io.disconnect()); }
 }
 
 // ---------- заметки ----------

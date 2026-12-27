@@ -145,7 +145,7 @@ function confirmDialog(title, text, okLabel = 'Удалить', danger = true) {
   return new Promise(resolve => {
     let done = false;
     modal({
-      title, body: h('p', null, text),
+      title, body: h('p', {style:'white-space:pre-wrap;overflow-wrap:anywhere'}, text),
       buttons: [{ label: 'Отмена' }, { label: okLabel, primary: !danger, danger, onClick: () => { done = true; resolve(true); } }],
       onClose: () => { if (!done) resolve(false); },
     });
@@ -190,6 +190,8 @@ async function loadMe() {
 }
 
 function renderAuth(st) {
+  const afterLogin = /^#\/file-id\/[0-9a-f-]{36}$/i.test(location.hash) ? '/' + location.hash : '/';
+  const returnQuery = afterLogin === '/' ? '' : '?return_to=' + encodeURIComponent(afterLogin);
   let mode = 'login';
   let ticket = null;
   const root = $('#root');
@@ -200,7 +202,7 @@ function renderAuth(st) {
       const code = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', placeholder: '123456 или код восстановления' });
       const submit = async e => {
         e.preventDefault(); err.textContent = '';
-        try { await api('POST', '/api/auth/totp', { ticket, code: code.value.trim() }); history.replaceState(null, '', '/'); await loadMe(); renderApp(); }
+        try { await api('POST', '/api/auth/totp', { ticket, code: code.value.trim() }); history.replaceState(null, '', afterLogin); await loadMe(); renderApp(); }
         catch (ex) { err.textContent = ex.message; if (ex.status === 401) { ticket = null; setTimeout(draw, 1500); } }
       };
       root.replaceChildren(h('div', { class: 'auth' }, h('form', { class: 'auth-card', onsubmit: submit },
@@ -220,7 +222,7 @@ function renderAuth(st) {
       try {
         const r = await api('POST', mode === 'login' ? '/api/auth/login' : '/api/auth/register', { username: user.value.trim(), password: pass.value });
         if (r.totp_required) { ticket = r.ticket; draw(); return; }
-        history.replaceState(null, '', '/');
+        history.replaceState(null, '', afterLogin);
         await loadMe(); renderApp();
       } catch (ex) { err.textContent = ex.message; }
     };
@@ -234,8 +236,8 @@ function renderAuth(st) {
       h('h1', null, mode === 'login' ? 'Вход' : 'Регистрация'),
       st.first_user ? h('div', { class: 'hint' }, 'Первый запуск. Администратор создаётся владельцем сервера через команду cloudbox useradd -admin.') : null,
       pwForm,
-      st.mango_id && mode === 'login' ? h('a', { class: 'btn primary', style: 'width:100%;justify-content:center;margin-top:10px;padding:10px;background:#ffa000;color:#171717', href: '/api/auth/oidc/mango/start' }, 'Войти с Mango ID') : null,
-      st.oidc && mode === 'login' ? h('a', { class: 'btn' + (st.password_login ? '' : ' primary'), style: 'width:100%;justify-content:center;margin-top:10px;padding:10px', href: '/api/auth/oidc/start' }, '🔐 ' + st.oidc_name) : null,
+      st.mango_id && mode === 'login' ? h('a', { class: 'btn primary', style: 'width:100%;justify-content:center;margin-top:10px;padding:10px;background:#ffa000;color:#171717', href: '/api/auth/oidc/mango/start' + returnQuery }, 'Войти с Mango ID') : null,
+      st.oidc && mode === 'login' ? h('a', { class: 'btn' + (st.password_login ? '' : ' primary'), style: 'width:100%;justify-content:center;margin-top:10px;padding:10px', href: '/api/auth/oidc/start' + returnQuery }, '🔐 ' + st.oidc_name) : null,
       err,
       st.password_recovery && mode === 'login' ? h('button', { type: 'button', class: 'btn', onclick: () => renderRecovery(true) }, 'Забыли пароль?') : null,
       st.registration_open ? h('div', { class: 'auth-switch' },
@@ -290,7 +292,7 @@ let els = {};
 const NAV = [
   ['files', '📁', 'Все файлы'], ['recent', '🕘', 'Недавние'], ['favorites', '⭐', 'Избранное'], ['shared', '👥', 'Доступно мне'],
   ['talk', '💬', 'Чат'], ['mail', '✉️', 'Почта'], ['gallery', '🖼️', 'Галерея'], ['notes', '🗒️', 'Заметки'], ['calendar', '📅', 'Календарь'], ['contacts', '📇', 'Контакты'],
-  ['shares', '🔗', 'Мои ссылки'], ['activity', '📜', 'Журнал'], ['trash', '🗑️', 'Корзина'], ['settings', '⚙️', 'Настройки'],
+  ['shares', '🔗', 'Мои ссылки'], ['activity', '📜', 'Журнал'], ['trash', '🗑️', 'Корзина'], ['settings', '⚙️', 'Настройки'], ['help', '❔', 'Помощь'],
 ];
 
 function renderApp() {
@@ -300,9 +302,17 @@ function renderApp() {
   els.nav = h('nav', { class: 'nav' }, NAV.map(n => navItem(...n)), state.me.is_admin ? navItem('admin', '🛠️', 'Администрирование') : null);
   els.crumbs = h('div', { class: 'crumbs' });
   els.search = h('input', { type: 'search', class: 'search', placeholder: 'Найти файл или текст в документе…', 'aria-label': 'Поиск файлов' });
-  els.search.addEventListener('keydown', e => {
-    if (e.key === 'Enter') location.hash = els.search.value.trim() ? '#/search/' + encodeURIComponent(els.search.value.trim()) : '#/files';
-  });
+  els.scope = h('select', {class:'search-scope','aria-label':'Область поиска'},
+    h('option',{value:'mine'},'Мои файлы'), h('option',{value:'shared'},'Доступные мне'));
+  const runSearch = () => {
+    const query = els.search.value.trim();
+    const hash = query ? '#/search/' + encodeURIComponent(query) + (els.scope.value==='shared'?'?scope=shared':'') :
+      (els.scope.value === 'shared' ? '#/shared' : '#/files');
+    if (hash === location.hash) route();
+    else location.hash = hash;
+  };
+  els.search.addEventListener('keydown', e => { if (e.key === 'Enter') runSearch(); });
+  els.scope.onchange = () => { if (els.search.value.trim()) runSearch(); else els.search.focus(); };
   els.fileInput = h('input', { type: 'file', multiple: true, class: 'hidden', onchange: e => { uploadFiles([...e.target.files].map(f => ({ file: f, path: '' }))); e.target.value = ''; } });
   els.dirInput = h('input', { type: 'file', webkitdirectory: true, class: 'hidden', onchange: e => {
     uploadFiles([...e.target.files].map(f => ({ file: f, path: f.webkitRelativePath.split('/').slice(0, -1).join('/') }))); e.target.value = '';
@@ -324,7 +334,7 @@ function renderApp() {
     h('main', { class: 'main' },
       h('div', { class: 'topbar' },
         h('button', { class: 'icon-btn menu-toggle', 'aria-label': 'Открыть меню', onclick: () => els.app.classList.toggle('menu-open') }, '☰'),
-        els.crumbs, els.search, els.actions, els.bell),
+        els.crumbs, h('div',{class:'file-search'},els.scope,els.search), els.actions, els.bell),
       els.content));
   $('#root').replaceChildren(els.app);
   els.nav.addEventListener('click', () => els.app.classList.remove('menu-open'));
@@ -399,11 +409,14 @@ function route() {
   const parts = hpath.split('/');
   const view = parts[0] || 'files';
   state.view = view; state.selected.clear();
+  state.sharedBy = null;
   window.CloudWorkspace?.reset();
   const navKey = view === 'tag' ? 'tag-' + parts[1] : view === 'talk-external' ? 'talk' : view;
   for (const a of document.querySelectorAll('.nav a, .nav-tags a')) a.classList.toggle('active', a.dataset.view === navKey);
   els.actions.classList.toggle('hidden', view !== 'files' || !state.canWrite && !!parts[1]);
   if (view !== 'search') els.search.value = '';
+  const sharedSearch = view === 'shared' || (view === 'search' && new URLSearchParams(location.hash.split('?')[1] || '').get('scope') === 'shared');
+  els.scope.value = sharedSearch ? 'shared' : 'mine';
   els.content.className = 'content';
   // Do not leave the previous screen visible while the new request is pending.
   els.content.replaceChildren(h('div', { class: 'empty', role: 'status' }, 'Загрузка…'));
@@ -414,14 +427,15 @@ function route() {
   const run = {
     files: () => viewFiles(parts[1] || null),
     file: () => openFileLink(parts[1]),
+    'file-id': () => openPrivateLink(parts[1]),
     recent: viewRecent, favorites: viewFavorites, shared: viewShared,
     tag: () => viewTag(+parts[1]),
-    search: () => viewSearch(decodeURIComponent(parts.slice(1).join('/'))),
+    search: () => viewSearch(decodeURIComponent(parts.slice(1).join('/')), sharedSearch),
     talk: () => viewTalk(parts[1] || null), mail: viewMail, e2e: () => viewE2E(parts[1]),
     'talk-external': () => Connections.viewChat(parts[1], parts[2]),
     gallery: viewGallery, notes: () => viewNotes(parts[1]), calendar: viewCalendar, contacts: viewContacts,
     activity: viewActivity, trash: viewTrash, shares: viewShares, settings: viewSettings, admin: viewAdmin,
-    receive: () => viewFiles(null),
+    receive: () => viewFiles(null), help: () => Connections.help(parts[1]),
   }[view] || (() => viewFiles(null));
   Promise.resolve().then(run).catch(e => {
     if (revision !== routeRevision) return;
@@ -452,6 +466,18 @@ async function viewFiles(parentId) {
   const d = await api('GET', '/api/files' + (parentId ? '?parent=' + parentId : ''));
   if (revision !== routeRevision || state.view !== 'files' && state.view !== 'receive' || state.parent !== parentId) return;
   state.items = d.items; state.crumbs = d.breadcrumbs; state.canWrite = d.can_write; state.sharedBy = d.shared_by || null;
+  if (state.sharedBy) {
+    els.scope.value = 'shared';
+    const release = watchAccess(async () => {
+      try {
+        const after = await api('GET','/api/files/'+parentId);
+        if (revision===routeRevision && after.can_write!==d.can_write) route();
+      } catch {
+        if (revision===routeRevision) route();
+      }
+    });
+    Connections.cleanups.push(release);
+  }
   els.actions.classList.toggle('hidden', !d.can_write);
   const head = d.shared_by
     ? [{ label: 'Доступно мне', href: '#/shared' }]
@@ -477,30 +503,82 @@ function viewRecent() {
   return loadFileList('/api/recent', { emptyText: 'Пока ничего нет.', noSort: true, showPath: true });
 }
 
-function viewFavorites() {
-  setCrumbs([{ label: 'Избранное' }]);
-  return loadFileList('/api/favorites', { emptyText: 'Выберите «В избранное» в меню файла или папки.' });
+// A hub signal covers revocation and membership changes. A short poll
+// covers deadlines, missed signals and sessions on a different replica.
+function watchAccess(refresh) {
+  const visible = () => { if (!document.hidden) refresh(); };
+  const timer = setInterval(visible, 15000);
+  window.addEventListener('cloudbox-access-changed', refresh);
+  window.addEventListener('focus', visible);
+  document.addEventListener('visibilitychange', visible);
+  return () => {
+    clearInterval(timer);
+    window.removeEventListener('cloudbox-access-changed', refresh);
+    window.removeEventListener('focus', visible);
+    document.removeEventListener('visibilitychange', visible);
+  };
 }
 
-function viewShared() {
-  setCrumbs([{ label: 'Доступно мне' }]);
-  return loadFileList('/api/shared-with-me', { emptyText: 'С вами пока никто не поделился файлами.', showOwner: true });
+// Discard older responses on navigation or when a fresh rights check wins.
+async function liveFileList(url, opts, refresh = true) {
+  const revision = routeRevision;
+  let serial = 0;
+  const load = async () => {
+    const ticket = ++serial;
+    try {
+      const rows = await api('GET', url);
+      if (revision !== routeRevision || ticket !== serial) return;
+      state.items = Array.isArray(rows) ? rows : [rows];
+      const ids = new Set(state.items.map(n => n.id));
+      for (const id of state.selected) if (!ids.has(id)) state.selected.delete(id);
+      drawList(opts);
+    } catch (e) {
+      if (revision !== routeRevision || ticket !== serial) return;
+      state.items = [];
+      state.selected.clear();
+      drawList({emptyText: 'Не удалось проверить доступ. Обновите список.'});
+      throw e;
+    }
+  };
+  if (refresh) Connections.cleanups.push(watchAccess(() => load().catch(report)));
+  await load();
+}
+
+async function viewFavorites() {
+  setCrumbs([{label: 'Избранное'}]);
+  await liveFileList('/api/favorites', {emptyText:'Выберите «В избранное» в меню файла или папки.'});
+}
+
+async function viewShared() {
+  setCrumbs([{label: 'Доступно мне'}]);
+  await liveFileList('/api/shared-with-me', {emptyText:'С вами пока никто не поделился файлами.',showOwner:true});
 }
 
 async function viewTag(id) {
-  const revision = routeRevision;
-  const tags = await api('GET', '/api/tags');
+  const revision = routeRevision, tags = await api('GET', '/api/tags');
   if (revision !== routeRevision) return;
   const t = tags.find(x => x.id === id);
-  setCrumbs([{ label: 'Тег: ' + (t ? t.name : '?') }]);
-  return loadFileList(`/api/tags/${id}/files`, { emptyText: 'Нет файлов с этим тегом.' });
+  setCrumbs([{label: 'Тег: ' + (t ? t.name : '?')}]);
+  await liveFileList(`/api/tags/${id}/files`, {emptyText:'Нет файлов с этим тегом.'});
 }
 
-function viewSearch(q) {
+async function viewSearch(q, shared = false) {
   els.search.value = q;
-  setCrumbs([{ label: 'Поиск: «' + q + '»' }]);
-  els.content.replaceChildren(h('div', { class: 'empty' }, 'Ищу…'));
-  return loadFileList('/api/search?q=' + encodeURIComponent(q), { emptyText: 'Ничего не найдено. Поиск идёт по именам и по тексту документов (TXT, Markdown, PDF, DOCX, XLSX, ODT…).', showPath: true, noSort: true });
+  setCrumbs([{label: 'Поиск «' + q + '»'}]);
+  const query = 'q='+encodeURIComponent(q)+(shared?'&scope=shared':'');
+  await liveFileList('/api/search?' + query, {emptyText:'Ничего не найдено. Попробуйте другую область поиска или запрос.',
+    showPath:!shared, noSort:true}, shared);
+}
+
+async function openPrivateLink(id) {
+  if (!/^[0-9a-f-]{36}$/i.test(id || '')) throw new Error('Неверная ссылка');
+  setCrumbs([{label:'Файл по ссылке'}]);
+  const revision = routeRevision;
+  await liveFileList('/api/files/' + id, {emptyText:'Доступ к файлу закрыт.'});
+  if (revision !== routeRevision) return;
+  const n = state.items[0];
+  if (n?.is_dir) { location.hash = '#/files/' + n.id; return; }
+  if (n && canPreview(n)) preview(n, [n]);
 }
 
 async function openFileLink(id) {
@@ -509,6 +587,7 @@ async function openFileLink(id) {
   try {
     const n = await api('GET', '/api/files/' + id);
     if (revision !== routeRevision) return;
+    if(n.owner) { location.hash = '#/file-id/' + n.id; return; }
     history.replaceState(null, '', '#/files/' + (n.parent_id || ''));
     state.view = 'files';
     await viewFiles(n.parent_id || null);
@@ -598,7 +677,7 @@ async function toggleFavorite(n) {
 function fileRow(n, opts, list) {
   const sub = [];
   if (opts.showPath && n.path) sub.push(n.path);
-  if (n.owner) sub.push('владелец: ' + n.owner + (n.can_write ? ' · можно изменять' : ' · только просмотр'));
+  if (n.owner) sub.push(n.owner + ' · ' + n.id.slice(0,8) + (n.can_write ? ' · можно изменять' : ' · только просмотр'));
   if (n.snippet) sub.push(n.snippet);
   const name = h('button', { type: 'button', class: 'fname', onclick: e => { e.stopPropagation(); window.CloudWorkspace && !n.is_dir ? CloudWorkspace.open(n) : openNode(n, list); } },
     thumbIcon(n),
@@ -662,6 +741,7 @@ function attachDropTarget(el, folderId) {
 function openNode(n, list) {
   if (n.is_dir && n.e2e) { location.hash = '#/e2e/' + n.id; return; }
   if (n.is_dir) { location.hash = '#/files/' + n.id; return; }
+  if (n.owner && !writable(n) && canPreview(n)) { preview(n, list.filter(canPreview)); return; }
   if (canOffice(n)) { window.open('/office/' + n.id, '_blank'); return; }
   if (isText(n) && n.size < 2 * 1024 * 1024) { editorDialog(n); return; }
   if (canPreview(n)) preview(n, list.filter(canPreview));
@@ -795,6 +875,7 @@ function shareDialog(n) {
     const q = h('input', { type: 'text', placeholder: 'Имя пользователя или группы…', autocomplete: 'off' });
     const results = h('div', { class: 'picker hidden', style: 'max-height:180px' });
     const rw = h('input', { type: 'checkbox' });
+    const until = h('input', {type:'datetime-local','aria-label':'Срок доступа получателя'});
     let timer;
     q.addEventListener('input', () => {
       clearTimeout(timer);
@@ -803,28 +884,45 @@ function shareDialog(n) {
         const list = await api('GET', '/api/directory?q=' + encodeURIComponent(q.value.trim()));
         results.classList.toggle('hidden', !list.length);
         results.replaceChildren(...list.map(e => h('div', { class: 'row', onclick: async () => {
+          const canWrite = rw.checked;
+          const expiry=until.value?new Date(until.value):null;
+          if (!until.checkValidity() || (expiry && !(expiry.getTime()>Date.now()))) { toast('Укажите будущую дату окончания.',true);return; }
+          const label=Connections.grantLabel({group_id:e.kind==='group'?e.id:null,target_name:e.name,can_write:canWrite,expires_at:expiry});
+          if (!await confirmDialog('Открыть доступ?', '«'+n.name+'»\n'+label+
+            (e.kind==='group'?'\nПраво получают все участники, включая тех, кто вступит в группу позднее.':'')+
+            '\nРазрешение относится к оригиналу. Скачанные копии останутся у получателей. Другие разрешения сохраняются.', 'Открыть доступ', false)) return;
           try {
-            await api('POST', '/api/user-shares', { node_id: n.id, [e.kind === 'user' ? 'user_id' : 'group_id']: e.id, can_write: rw.checked });
+            await api('POST', '/api/user-shares', { node_id: n.id, [e.kind === 'user' ? 'user_id' : 'group_id']: e.id, can_write: canWrite, expires_at:expiry?.toISOString()||null });
             q.value = ''; results.classList.add('hidden'); toast('Доступ выдан: ' + e.name); load(); drawList();
           } catch (ex) { report(ex); }
         } }, e.kind === 'user' ? '👤' : '👥', e.name, e.kind === 'group' ? h('span', { class: 'badge' }, 'группа') : null)));
       }, 200);
     });
     const userRows = acc.user_shares.map(us => h('div', { class: 'list-row' },
-      h('span', null, us.group_id ? '👥' : '👤'), h('div', { class: 'grow' }, us.target_name, us.group_id ? h('span', { class: 'badge' }, 'группа') : null),
+      h('span', null, us.group_id ? '👥' : '👤'), h('div', { class: 'grow' }, us.target_name, us.group_id ? h('span', { class: 'badge' }, 'группа') : null,
+        h('div',{class:'sub'},Connections.until(us.expires_at))),
       h('label', { class: 'check', style: 'margin:0' }, h('input', { type: 'checkbox', checked: us.can_write, onchange: async e => {
         try { await api('PATCH', '/api/user-shares/' + us.id, { can_write: e.target.checked }); toast('Права изменены'); } catch (ex) { report(ex); }
       } }), 'изменение'),
       h('button', { class: 'btn danger', onclick: async () => { try { await api('DELETE', '/api/user-shares/' + us.id); load(); drawList(); } catch (e) { report(e); } } }, 'Закрыть доступ')));
     // --- публичные ссылки
     const pw = h('input', { type: 'text', placeholder: 'без пароля', autocomplete: 'off' });
-    const exp = h('input', { type: 'datetime-local' });
+    const exp = h('input', { type: 'datetime-local', 'aria-label':'Срок публичной ссылки' });
     const up = h('input', { type: 'checkbox' });
     body.replaceChildren(
+      !n.e2e && !n.is_dir ? h('div',{class:'connection-tools'},
+        h('button',{class:'btn',onclick:()=>copyText(new URL('/#/file-id/' + n.id, location.origin).href)},'Копировать внутреннюю ссылку'),
+        h('button',{class:'btn',onclick:()=>{m.close();Connections.sendFile(n).catch(report);}},'В Mango Messenger')) : null,
+      !n.e2e && !n.is_dir ? h('p',{class:'hint'},'Внутренняя ссылка открывается только у пользователей с доступом. Разрешение можно отозвать ниже.') : null,
       h('h4', { class: 'sect' }, '👥 Пользователи и группы'),
       h('div', { class: 'row-inline' }, h('div', { style: 'flex:1;position:relative' }, q, results),
         h('label', { class: 'check', style: 'margin:0;white-space:nowrap' }, rw, 'может изменять')),
-      userRows.length ? h('div', null, userRows) : h('div', { class: 'hint', style: 'margin-top:6px' }, 'Пока ни с кем не поделились.'),
+      h('label', null, 'Доступ до (пусто — до отзыва)', until),
+      userRows.length ? h('div', null, userRows) : h('p',{class:'hint'}, 'Прямых разрешений нет.'),
+      acc.inherited?.length ? h('div', {class:'card'},h('b',null,'Через родительские папки'),
+        acc.inherited.map(g=>h('p',{class:'hint'},Connections.grantLabel(g),
+          h('a',{href:'#/files/'+g.node_id,onclick:m.close},' Открыть папку'))),
+        h('p',{class:'hint'},'Эти права продолжат действовать, если закрыть прямой доступ.')) : null,
       h('h4', { class: 'sect' }, '🔗 Публичные ссылки'),
       acc.links.length ? h('div', null, acc.links.map(sh => shareRow(sh, load))) : h('div', { class: 'hint' }, 'Ссылок нет.'),
       h('div', { class: 'card', style: 'padding:12px;margin:8px 0 0;max-width:none' },
@@ -834,7 +932,14 @@ function shareDialog(n) {
         n.is_dir ? h('label', { class: 'check', style: 'margin-top:12px' }, up, 'Разрешить гостям загружать файлы в эту папку') : null,
         h('div', { style: 'margin-top:12px' }, h('button', { class: 'btn primary', onclick: async () => {
           try {
-            await api('POST', '/api/shares', { node_id: n.id, password: pw.value, allow_upload: up.checked, expires_at: exp.value ? new Date(exp.value).toISOString() : null });
+            const expiry=exp.value?new Date(exp.value):null;
+            if (!exp.checkValidity() || (expiry && !(expiry.getTime()>Date.now()))) {toast('Укажите будущую дату окончания.',true);return;}
+            const request={ node_id:n.id,password:pw.value,allow_upload:up.checked,expires_at:expiry?.toISOString()||null };
+            const who=request.password?'Все, у кого есть ссылка и пароль':'Любой человек со ссылкой';
+            const rights='просмотр и скачивание'+(request.allow_upload?', добавление файлов в папку':'');
+            if(!await confirmDialog('Создать публичную ссылку?', '«'+n.name+'»\n'+who+' · '+rights+' · '+Connections.until(expiry)+
+              '.\nСсылку можно переслать. После отзыва скачанные копии сохранятся.', 'Создать',false)) return;
+            await api('POST', '/api/shares',request);
             await load(); drawList();
           } catch (e) { report(e); }
         } }, 'Создать ссылку'))));
@@ -854,7 +959,7 @@ function shareRow(sh, reload) {
       h('button', { class: 'btn', onclick: () => copyText(sh.url) }, 'Копировать'),
       h('button', { class: 'btn', title: 'QR-код', onclick: () => qrDialog(sh.url) }, '▦'),
       h('button', { class: 'btn danger', onclick: async () => {
-        if (!await confirmDialog('Удалить ссылку?', 'Ссылка перестанет работать для всех, кому вы её отправили.')) return;
+        if (!await confirmDialog('Удалить ссылку?', 'Ссылка перестанет работать. Уже скачанные копии и другие разрешения сохранятся.')) return;
         try { await api('DELETE', '/api/shares/' + sh.id); await reload(); } catch (e) { report(e); }
       } }, 'Удалить')),
     h('div', { class: 'sub' }, meta));
@@ -1066,17 +1171,50 @@ function preview(n, list) {
   const title = h('div', { class: 'nm' });
   const dl = h('a', { class: 'icon-btn', title: 'Скачать' }, '⬇');
   const info = h('button', { class: 'icon-btn', title: 'Свойства', onclick: () => { close(); detailsPanel(list[idx]); } }, 'ℹ️');
-  const close = () => { ov.remove(); document.removeEventListener('keydown', onKey); };
-  const base = n._public ? n._public : '/api/files/';
+  let serial = 0;
+  const close = () => {
+    ++serial;
+    unwatch();
+    stage.replaceChildren();
+    window.removeEventListener('hashchange', close);
+    document.removeEventListener('keydown', onKey);
+    ov.remove();
+  };
+  const checkAccess = async () => {
+    const cur = list[idx], ticket = serial;
+    try {
+      const updated = await api('GET', '/api/files/' + cur.id);
+      if (updated.version_id !== cur.version_id) throw new Error('Файл изменился');
+    } catch (e) {
+      if (serial !== ticket || !ov.isConnected) return;
+      close();
+      // The active search/list has its own authoritative refresh.
+      if (state.view==='files') route();
+      report(e);
+    }
+  };
+  const unwatch = watchAccess(checkAccess);
+  window.addEventListener('hashchange', close);
   const show = async () => {
-    const cur = list[idx];
+    const cur = list[idx], ticket = ++serial;
+    if (cur.owner || state.sharedBy) {
+      // The preview carousel may still hold a stale neighbouring result.
+      title.textContent='';
+      dl.removeAttribute('href');
+      stage.replaceChildren();
+      await checkAccess();
+      if (serial!==ticket || !ov.isConnected) return;
+    }
     title.textContent = cur.name;
     dl.href = `/api/files/${cur.id}/content`;
     const src = `/api/files/${cur.id}/content?inline=1`;
     if (isImage(cur)) {
       // сначала быстрая миниатюра 1024, потом оригинал
       const img = h('img', { src: `/api/files/${cur.id}/thumb?s=1024`, alt: cur.name });
-      img.onerror = () => { img.src = src; };
+      img.onerror = () => {
+        img.onerror = () => { img.onerror = null; img.replaceWith('Изображение недоступно'); };
+        img.src = src;
+      };
       const full = new Image(); full.onload = () => { if (list[idx] === cur) img.src = src; }; full.src = src;
       stage.replaceChildren(img);
     } else if (isVideo(cur)) stage.replaceChildren(h('video', { src, controls: true, autoplay: true, playsinline: true }));
@@ -1084,8 +1222,12 @@ function preview(n, list) {
     else if (isPDF(cur)) stage.replaceChildren(h('iframe', { src }));
     else {
       stage.replaceChildren(h('div', { style: 'color:#ccc' }, 'Загрузка…'));
-      try { const t = await (await fetch(src)).text(); stage.replaceChildren(isMarkdown(cur) ? h('div', { class: 'md-preview light', html: renderMarkdown(t) }) : h('pre', null, t)); }
-      catch (e) { stage.replaceChildren(h('div', null, e.message)); }
+      try {
+        const response = await fetch(src);
+        if (!response.ok) throw new Error('Файл недоступен');
+        const t = await response.text();
+        if (serial === ticket) stage.replaceChildren(isMarkdown(cur) ? h('div', { class: 'md-preview light', html: renderMarkdown(t) }) : h('pre', null, t));
+      } catch (e) { if (serial === ticket) stage.replaceChildren(h('div', null, e.message)); }
     }
   };
   const step = d => { if (list.length > 1) { idx = (idx + d + list.length) % list.length; show(); } };

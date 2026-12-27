@@ -12,6 +12,22 @@ import (
 	"github.com/andrk774/cloudbox/internal/talk"
 )
 
+// Send only a refresh signal. Recheck access under the recipient's session.
+func (s *Server) accessChanged(users []int64) {
+	if s.Talk == nil || s.Talk.Hub == nil || len(users) == 0 {
+		return
+	}
+	seen := make(map[int64]bool)
+	targets := make([]int64, 0, len(users))
+	for _, u := range users {
+		if !seen[u] {
+			targets = append(targets, u)
+			seen[u] = true
+		}
+	}
+	s.Talk.Hub.Publish(targets, talk.Event{Type: "access_changed", Data: struct{}{}})
+}
+
 // ---------- поток событий (Server-Sent Events) ----------
 
 // talkEvents держит открытое соединение и доставляет события чата и звонков этой вкладке.

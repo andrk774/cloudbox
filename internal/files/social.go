@@ -48,8 +48,8 @@ func (s *Service) Decorate(ctx context.Context, viewer int64, nodes []Node) erro
 	}
 	rows.Close()
 
-	rows, err = s.DB.QueryContext(ctx, `SELECT node_id FROM shares WHERE node_id = ANY($1::uuid[])
-		UNION SELECT node_id FROM user_shares WHERE node_id = ANY($1::uuid[])`, pq.Array(ids))
+	rows, err = s.DB.QueryContext(ctx, `SELECT node_id FROM shares WHERE node_id = ANY($1::uuid[]) AND (expires_at IS NULL OR expires_at>now())
+		UNION SELECT node_id FROM user_shares WHERE node_id = ANY($1::uuid[]) AND (expires_at IS NULL OR expires_at>now())`, pq.Array(ids))
 	if err != nil {
 		return err
 	}

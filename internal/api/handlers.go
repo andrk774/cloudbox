@@ -76,6 +76,11 @@ func (s *Server) getFile(w http.ResponseWriter, r *http.Request) {
 	list[0].CanWrite = &perm.Write
 	if perm.Owner == userFrom(r).ID {
 		list[0].Path, _ = s.Files.PathOf(r.Context(), perm.Owner, n.ID)
+	} else {
+		list[0].ParentID = nil
+		if owner, err := s.Auth.GetUser(r.Context(), perm.Owner); err == nil {
+			list[0].OwnerName = owner.Username
+		}
 	}
 	writeJSON(w, 200, list[0])
 }
@@ -196,6 +201,8 @@ func (s *Server) thumb(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serveThumb(w http.ResponseWriter, r *http.Request, n *files.Node) {
+	// Every thumbnail, including a 304, must pass current access checks.
+	w.Header().Set("Cache-Control", "private, no-cache, must-revalidate")
 	size, _ := strconv.Atoi(r.URL.Query().Get("s"))
 	if size == 0 {
 		size = 256
@@ -211,12 +218,10 @@ func (s *Server) serveThumb(w http.ResponseWriter, r *http.Request, n *files.Nod
 	}
 	data, err := s.Files.Thumbnail(r.Context(), n, size)
 	if err != nil {
-		w.Header().Set("Cache-Control", "private, max-age=3600")
 		fail(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", "private, max-age=2592000")
 	w.Header().Set("ETag", etag)
 	w.Write(data)
 }
@@ -452,12 +457,26 @@ func (s *Server) withPaths(r *http.Request, owner int64, items []files.Node) {
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
-	items, err := s.Files.Search(r.Context(), u.ID, r.URL.Query().Get("q"))
+	query := r.URL.Query()
+	scope := query.Get("scope")
+	var items []files.Node
+	var err error
+	switch scope {
+	case "", "mine":
+		items, err = s.Files.Search(r.Context(), u.ID, query.Get("q"))
+	case "shared":
+		items, err = s.Files.SearchShared(r.Context(), u.ID, query.Get("q"))
+	default:
+		writeErr(w, 400, "Неизвестная область поиска")
+		return
+	}
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	s.withPaths(r, u.ID, items)
+	if scope != "shared" {
+		s.withPaths(r, u.ID, items)
+	}
 	s.decorate(r, items)
 	writeJSON(w, 200, items)
 }
@@ -485,6 +504,10 @@ func (s *Server) accessible(r *http.Request, items []files.Node) []files.Node {
 		}
 		if perm, _, err := s.Files.Access(r.Context(), u.ID, n.ID); err == nil {
 			n.CanWrite = &perm.Write
+			n.ParentID, n.Path = nil, ""
+			if owner, err := s.Auth.GetUser(r.Context(), perm.Owner); err == nil {
+				n.OwnerName = owner.Username
+			}
 			out = append(out, n)
 		}
 	}
@@ -684,7 +707,7 @@ func (s *Server) fileAccess(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := map[string]any{"owner": perm.Owner == u.ID, "can_write": perm.Write}
 	if perm.Owner == u.ID {
-		us, err := s.Files.ListUserShares(r.Context(), n.ID)
+		grants, err := s.Files.Audience(r.Context(), n.ID)
 		if err != nil {
 			fail(w, err)
 			return
@@ -698,7 +721,17 @@ func (s *Server) fileAccess(w http.ResponseWriter, r *http.Request) {
 		for _, sh := range links {
 			out = append(out, s.shareURL(sh))
 		}
-		resp["user_shares"], resp["links"] = us, out
+		direct := make([]files.UserShare, 0)
+		inherited := make([]files.UserShare, 0)
+		for _, grant := range grants {
+			if grant.NodeID == n.ID {
+				direct = append(direct, grant)
+			} else {
+				inherited = append(inherited, grant)
+			}
+		}
+		resp["user_shares"], resp["inherited"], resp["links"] = direct, inherited, out
+		resp["audience_revision"] = audienceRevision(grants)
 	} else if owner, err := s.Auth.GetUser(r.Context(), perm.Owner); err == nil {
 		resp["owner_name"] = owner.Username
 	}
@@ -708,16 +741,21 @@ func (s *Server) fileAccess(w http.ResponseWriter, r *http.Request) {
 func (s *Server) createUserShare(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
 	var req struct {
-		NodeID   string `json:"node_id"`
-		UserID   *int64 `json:"user_id"`
-		GroupID  *int64 `json:"group_id"`
-		CanWrite bool   `json:"can_write"`
+		ExpiresAt *time.Time `json:"expires_at"`
+		NodeID    string     `json:"node_id"`
+		UserID    *int64     `json:"user_id"`
+		GroupID   *int64     `json:"group_id"`
+		CanWrite  bool       `json:"can_write"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	sh, err := s.Files.ShareWith(r.Context(), u.ID, req.NodeID, req.UserID, req.GroupID, req.CanWrite)
+	if req.ExpiresAt != nil && !req.ExpiresAt.After(time.Now()) {
+		writeErr(w, 400, "Дата окончания должна быть в будущем")
+		return
+	}
+	sh, err := s.Files.ShareUntil(r.Context(), u.ID, req.NodeID, req.UserID, req.GroupID, req.CanWrite, req.ExpiresAt)
 	if err != nil {
 		fail(w, err)
 		return
@@ -733,7 +771,12 @@ func (s *Server) createUserShare(w http.ResponseWriter, r *http.Request) {
 		if sh.CanWrite {
 			rights = "можно изменять"
 		}
-		for _, t := range s.Files.ShareTargets(r.Context(), sh) {
+		if sh.ExpiresAt != nil {
+			rights += " до " + sh.ExpiresAt.UTC().Format("02.01.2006 15:04:05 UTC")
+		}
+		targets := s.Files.ShareTargets(r.Context(), sh)
+		s.accessChanged(targets)
+		for _, t := range targets {
 			s.Files.Notify(r.Context(), t, "share", u.Username+" поделился с вами "+what,
 				"«"+n.Name+"» — "+rights+".", "#/shared", "share-"+sh.ID+"-"+strconv.FormatInt(t, 10))
 		}
@@ -778,6 +821,7 @@ func (s *Server) updateUserShare(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	s.accessChanged(s.Files.ShareTargets(r.Context(), sh))
 	okJSON(w)
 }
 
@@ -790,6 +834,7 @@ func (s *Server) deleteUserShare(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	s.accessChanged(s.Files.ShareTargets(r.Context(), sh))
 	okJSON(w)
 }
 

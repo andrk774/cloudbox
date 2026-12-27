@@ -66,3 +66,26 @@ func TestOIDCFlowCookieBindsDestinationAndSupportsExistingLogins(t *testing.T) {
 		t.Fatal("wrong signing key accepted")
 	}
 }
+
+func TestOIDCReturnToPrivateFile(t *testing.T) {
+	const id = "ca561f82-53a9-4c17-88aa-09b5d4c1b7d7"
+	const raw = privateFilePrefix + id
+	for _, v := range []string{raw, raw + "/..", raw + "?a=1", raw + "#x", "//evil.test" + raw, privateFilePrefix + "no-id"} {
+		values := url.Values{"return_to": {v}}
+		target, ok := oidcReturnTarget(values, true)
+		if (v == raw) != ok || (ok && target != raw) {
+			t.Errorf("bad return selection for %q", v)
+		}
+		if _, ok = oidcReturnTarget(values, false); ok {
+			t.Error("native redirect allowed")
+		}
+	}
+	payload := "st.nonce.verifier.file-" + id
+	cookie := payload + "." + secure.HMAC("secret", "oidc|"+payload)
+	if _, target, ok := parseOIDCFlowCookie(cookie, "secret"); !ok || target != raw {
+		t.Error("file target did not round trip")
+	}
+	if _, _, ok := parseOIDCFlowCookie(strings.Replace(cookie, id, "ffffffff-ffff-ffff-ffff-ffffffffffff", 1), "secret"); ok {
+		t.Error("tampered target accepted")
+	}
+}

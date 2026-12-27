@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/andrk774/cloudbox/internal/auth"
+	"github.com/andrk774/cloudbox/internal/files"
 	"github.com/andrk774/cloudbox/internal/media"
 	"github.com/andrk774/cloudbox/internal/oidc"
 	"github.com/andrk774/cloudbox/internal/secure"
@@ -234,6 +235,8 @@ func (s *Server) oidcBegin(w http.ResponseWriter, r *http.Request, linkUser int6
 	val := state + "." + nonce + "." + verifier
 	if returnTo == "/docs/" || returnTo == "/ecosystem/" {
 		val += "." + strings.Trim(returnTo, "/")
+	} else if privateFileReturn(returnTo) {
+		val += ".file-" + strings.TrimPrefix(returnTo, privateFilePrefix)
 	}
 	if _, err := s.DB.ExecContext(r.Context(), `INSERT INTO oidc_transactions(state_hash,issuer,expires_at,link_user_id,link_session_hash,mobile_challenge,mobile_state) VALUES($1,$2,now()+interval '5 minutes',NULLIF($3,0),$4,$5,$6)`, secure.SHA256Hex(state), issuer, linkUser, linkSession, mobileChallenge, mobileState); err != nil {
 		writeErr(w, http.StatusServiceUnavailable, "cannot start authentication")
@@ -623,10 +626,12 @@ func (s *Server) adminCreateGroup(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) adminDeleteGroup(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	oldMembers := s.Files.ShareTargets(r.Context(), &files.UserShare{GroupID: &id})
 	if err := s.Files.DeleteGroup(r.Context(), id); err != nil {
 		fail(w, err)
 		return
 	}
+	s.accessChanged(oldMembers)
 	okJSON(w)
 }
 
@@ -639,9 +644,11 @@ func (s *Server) adminSetMembers(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	oldMembers := s.Files.ShareTargets(r.Context(), &files.UserShare{GroupID: &id})
 	if err := s.Files.SetGroupMembers(r.Context(), id, req.UserIDs); err != nil {
 		fail(w, err)
 		return
 	}
+	s.accessChanged(append(oldMembers, req.UserIDs...))
 	okJSON(w)
 }

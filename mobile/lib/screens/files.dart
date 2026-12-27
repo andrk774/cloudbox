@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -27,7 +28,11 @@ class FilesScreen extends StatefulWidget {
   State<FilesScreen> createState() => _FilesScreenState();
 }
 
-class _FilesScreenState extends State<FilesScreen> {
+class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
+  Timer? _rightsCheck;
+  int _listingGeneration = 0;
+  bool _shared = false;
+  int _searchGeneration = 0;
   Listing? _listing;
   String? _error;
   String _query = '';
@@ -41,22 +46,67 @@ class _FilesScreenState extends State<FilesScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (widget.parent == null) FcmPush.resume().ignore();
     _load();
     api.aiAvailable().then((value){if(mounted)setState(()=>_aiAvailable=value);});
   }
 
+  @override
+  void dispose() {
+    _rightsCheck?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _rightsCheck?.cancel();
+    if (state == AppLifecycleState.resumed) _refreshShared();
+  }
+
+  void _scheduleRightsCheck() {
+    _rightsCheck?.cancel();
+    final status = WidgetsBinding.instance.lifecycleState;
+    if (status != null && status != AppLifecycleState.resumed) return;
+    if ((_found != null && _shared) || _listing?.shared == true) {
+      _rightsCheck = Timer(const Duration(seconds: 15), _refreshShared);
+    }
+  }
+
+  void _refreshShared() {
+    if (!mounted) return;
+    if (_listing?.shared == true) _loadListing();
+    if (_found != null && _shared) _runSearch(_query, true);
+  }
+
   Future<void> _load() async {
+    if (_found != null) {
+      await _runSearch(_query, _shared);
+      return;
+    }
+    await _loadListing();
+  }
+
+  Future<void> _loadListing() async {
+    final ticket = ++_listingGeneration;
     try {
       final l = await api.list(widget.parent);
-      if (mounted) {
+      if (mounted && ticket == _listingGeneration) {
         setState(() {
           _listing = l;
           _error = null;
         });
       }
     } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      if (mounted && ticket == _listingGeneration) {
+        setState(() {
+          _error = e.message;
+          if (_listing?.shared == true) _listing = null;
+        });
+      }
+    } finally {
+      if (mounted && ticket == _listingGeneration) _scheduleRightsCheck();
     }
   }
 
@@ -105,7 +155,8 @@ class _FilesScreenState extends State<FilesScreen> {
       return;
     }
     if (n.isDir) {
-      Navigator.of(context).push(MaterialPageRoute(builder: (_) => FilesScreen(api: api, parent: n.id, title: n.name)));
+      await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => FilesScreen(api: api, parent: n.id, title: n.name)));
+      if (mounted && _shared && _found != null) await _load();
       return;
     }
     if (n.name.toLowerCase().endsWith('.zip')) {
@@ -194,7 +245,7 @@ class _FilesScreenState extends State<FilesScreen> {
             Navigator.pop(ctx);
             _open(n);
           }),
-          if (_listing?.canWrite ?? true) ListTile(
+          if (n.canWrite ?? (_found != null || (_listing?.canWrite ?? false))) ListTile(
             leading: const Icon(Icons.edit),
             title: const Text('Переименовать'),
             onTap: () async {
@@ -209,7 +260,7 @@ class _FilesScreenState extends State<FilesScreen> {
               }
             },
           ),
-          if (_listing?.canWrite ?? true) ListTile(
+          if (n.canWrite ?? (_found != null || (_listing?.canWrite ?? false))) ListTile(
             leading: const Icon(Icons.delete_outline),
             title: const Text('Удалить'),
             onTap: () async {
@@ -241,40 +292,87 @@ class _FilesScreenState extends State<FilesScreen> {
   }
 
   Future<void> _search() async {
-    final q = (await _ask('Поиск', 'Имя или текст внутри файла', _query))?.trim();
-    if (q == null) return;
-    if (q.isEmpty) {
-      setState(() {
-        _query = '';
-        _found = null;
-      });
-      return;
-    }
+    var query = _query;
+    var shared = _shared;
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) => AlertDialog(
+          title: const Text('Поиск файлов'),
+          content: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              TextFormField(
+                initialValue: query,
+                autofocus: true,
+                decoration: const InputDecoration(labelText: 'Имя или текст внутри файла'),
+                onChanged: (v) => query = v,
+                onFieldSubmitted: (_) => Navigator.pop(ctx, true),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Доступные мне'),
+                subtitle: Text(shared ? 'Общие файлы других пользователей' : 'Поиск в моих файлах'),
+                value: shared,
+                onChanged: (v) => update(() => shared = v),
+              ),
+            ]),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Найти')),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || accepted != true || query.trim().isEmpty) return;
+    await _runSearch(query.trim(), shared);
+  }
+
+  Future<void> _runSearch(String query, bool shared) async {
+    final ticket = ++_searchGeneration;
     try {
-      final r = await api.search(q);
+      final result = await api.search(query, shared: shared);
+      if (!mounted || ticket != _searchGeneration) return;
       setState(() {
-        _query = q;
-        _found = r;
+        _query = query;
+        _shared = shared;
+        _found = result;
       });
     } on ApiException catch (e) {
+      if (!mounted || ticket != _searchGeneration) return;
+      if (_found != null) setState(() => _found = []);
       _toast(e.message);
+    } finally {
+      if (mounted && ticket == _searchGeneration) _scheduleRightsCheck();
     }
+  }
+
+  String _details(Node node) {
+    if (node.e2e) return 'зашифрованная папка — откройте в веб-версии';
+    final ref = node.id.length > 8 ? node.id.substring(0, 8) : node.id;
+    return [
+      if (node.owner != null) '${node.owner} · $ref · ${node.canWrite == true ? "изменение" : "просмотр"}',
+      if (node.snippet != null) node.snippet!,
+      node.isDir ? 'папка' : '${formatSize(node.size)} · ${_date(node.updatedAt)}',
+    ].join('\n');
   }
 
   @override
   Widget build(BuildContext context) {
     final items = _found ?? _listing?.items;
-    final canWrite = _listing?.canWrite ?? true;
+    final canWrite = _listing?.canWrite ?? false;
     return Scaffold(
       appBar: AppBar(
-        title: Text(_found != null ? 'Поиск: $_query' : (widget.title ?? 'Все файлы')),
+        title: Text(_found == null ? (widget.title ?? 'Все файлы') : (_shared ? 'Доступные мне · $_query' : 'Мои файлы · $_query')),
         actions: [
           IconButton(icon: const Icon(Icons.folder_zip_outlined), tooltip: 'Архивы и операции', onPressed: () => showArchiveCenter(context,api)),
           IconButton(icon: const Icon(Icons.offline_pin), tooltip: 'Без интернета', onPressed: _offlineFiles),
           IconButton(icon: Icon(_found != null ? Icons.close : Icons.search), tooltip: 'Поиск',
               onPressed: _found != null
                   ? () => setState(() {
+                        ++_searchGeneration;
                         _found = null;
+                        _scheduleRightsCheck();
                         _query = '';
                       })
                   : _search),
@@ -311,7 +409,7 @@ class _FilesScreenState extends State<FilesScreen> {
               ? const Center(child: CircularProgressIndicator())
               : RefreshIndicator(
                   onRefresh: _load,
-                  child: ListView(children: [
+                  child: ListView(physics: const AlwaysScrollableScrollPhysics(), children: [
                     for (final e in _uploads.entries)
                       ListTile(leading: const Icon(Icons.cloud_upload), title: Text(e.key), subtitle: LinearProgressIndicator(value: e.value)),
                     if (items.isEmpty) Padding(padding: const EdgeInsets.all(48), child: Text(_found != null ? 'Ничего не найдено' : 'Папка пуста', textAlign: TextAlign.center)),
@@ -319,7 +417,7 @@ class _FilesScreenState extends State<FilesScreen> {
                       ListTile(
                         leading: _opening == n.id ? const SizedBox(width: 40, height: 40, child: CircularProgressIndicator(semanticsLabel: 'Скачивание файла')) : _leading(n),
                         title: Text(n.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-                        subtitle: Text(n.e2e ? 'зашифрованная папка — откройте в веб-версии' : n.isDir ? 'папка' : '${formatSize(n.size)} · ${_date(n.updatedAt)}'),
+                        subtitle: Text(_details(n), maxLines: 4, overflow: TextOverflow.ellipsis),
                         onTap: _opening == null ? () => _open(n) : null,
                         onLongPress: () => _menu(n),
                         trailing: IconButton(icon: const Icon(Icons.more_vert), tooltip: 'Действия с файлом', onPressed: () => _menu(n)),

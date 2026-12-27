@@ -21,7 +21,7 @@ async function exercise(browser, width) {
     if (host !== origin) return route.abort();
     if (!url.startsWith('/api/')) {
       const file = path.join(root, url === '/' ? 'index.html' : url);
-      return file.startsWith(root + '/') && fs.statSync(file, { throwIfNoEntry: false })?.isFile()
+      return file.startsWith(root + path.sep) && fs.statSync(file, { throwIfNoEntry: false })?.isFile()
         ? route.fulfill({ path: file }) : route.fulfill({ status: 404 });
     }
     if (delay && delay.url === url + search) await delay.gate;
@@ -54,7 +54,9 @@ async function exercise(browser, width) {
     delay = { url, gate };
     await start();
     await pending;
-    await search('map');
+    // Shared files default to the shared scope. Keep the test searching my files.
+    if (url==='/api/shared-with-me') await go('search/map');
+    else await search('map');
     await row(map.name).waitFor();
     const finished = page.waitForResponse(origin + url);
     delay = undefined;

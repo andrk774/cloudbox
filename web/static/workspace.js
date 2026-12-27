@@ -31,7 +31,8 @@ window.CloudWorkspace = (() => {
     const sort=h('select',{'aria-label':'Сортировка файлов',onchange:e=>{const [key,dir]=e.target.value.split(':');state.sort={key,dir:Number(dir)};drawList({...opts,noSort:false});}},...['name:1','name:-1','date:-1','date:1','size:-1','size:1'].map((v,i)=>h('option',{value:v},['Название: А–Я','Название: Я–А','Сначала новые','Сначала старые','Сначала большие','Сначала маленькие'][i])));sort.value=state.sort.key+':'+state.sort.dir;
     const main=h('section',{class:'cw-main'},h('div',{class:'cw-heading'},h('div',null,h('p',{class:'cw-eyebrow'},'ВАШЕ ОБЛАЧНОЕ ПРОСТРАНСТВО'),h('h1',null,title),h('p',null,'Файлы, идеи и важное — под рукой.')),h('button',{class:'cw-ai-launch',onclick:()=>node?show('ai'):openAssistant()},icon('spark'),'ИИ-помощник')),quick,controls,
       h('div',{class:'cw-list-heading'},h('label',null,selectAll,h('span',null,'Объектов: '+shown.length)),sort),body);
-    if(node&&!shown.some(n=>n.id===node.id)){
+    if(node) node=shown.find(n=>n.id===node.id);
+    if(!node){
       previewAbort?.abort();
       node=null;
       pane=null;
@@ -78,7 +79,7 @@ window.CloudWorkspace = (() => {
       h('button',{class:'btn ghost',onclick:()=>{tab='comments';buildPanel();}},'Комментарии'),h('button',{class:'btn ghost',onclick:()=>{tab='tags';buildPanel();}},'Теги')].filter(Boolean));
   }
   async function access(n,target){const data=await api('GET','/api/files/'+n.id+'/access');target.replaceChildren(h('div',{class:'cw-access-summary'},icon('lock'),h('h3',null,data.owner?'Вы управляете доступом':'Доступ к файлу'),h('p',null,data.owner?'Файл доступен вам и указанным ниже участникам.':('Владелец: '+data.owner_name+'. '+(data.can_write?'Вы можете изменять файл.':'Только просмотр.')))),
-      ...(data.user_shares||[]).map(u=>h('div',{class:'cw-member'},h('span',{class:'cw-avatar'},(u.target_name||'?')[0].toUpperCase()),h('div',null,h('strong',null,u.target_name),h('small',null,u.can_write?'Может изменять':'Может просматривать')))),
+      ...[...(data.user_shares||[]),...(data.inherited||[])].map(u=>h('div',{class:'cw-member'},h('span',{class:'cw-avatar'},(u.target_name||'?')[0].toUpperCase()),h('div',null,h('strong',null,u.target_name),h('small',null,(u.can_write?'Может изменять':'Может просматривать')+' · '+Connections.until(u.expires_at)+(u.node_id!==n.id?' · через папку':''))))),
       h('p',{class:'hint'},'Публичных ссылок: '+(data.links||[]).length),data.owner?h('button',{class:'btn primary',onclick:()=>shareDialog(n)},'Управлять доступом'):null);}
   async function assistant(n,target){
     const status=await api('GET','/api/docs/ai/status');

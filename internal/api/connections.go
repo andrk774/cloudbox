@@ -67,6 +67,7 @@ type connectionRecord struct {
 	Client     connections.Client
 	Generation string
 	Chats      bool
+	Contacts   bool
 }
 
 func (s *Server) loadConnection(r *http.Request) (connectionRecord, error) {
@@ -76,7 +77,7 @@ func (s *Server) loadConnection(r *http.Request) (connectionRecord, error) {
 	}
 	out := connectionRecord{Client: connections.Client{Provider: p, HTTP: s.connectionsHTTP}}
 	var enc []byte
-	e := s.DB.QueryRowContext(r.Context(), `SELECT encrypted_token,remote_id,generation,chats FROM service_connections WHERE user_id=$1 AND provider=$2 AND base_url=$3 AND client_id=$4`, userFrom(r).ID, p.ID, p.BaseURL, p.ClientID).Scan(&enc, &out.Client.UserID, &out.Generation, &out.Chats)
+	e := s.DB.QueryRowContext(r.Context(), `SELECT encrypted_token,remote_id,generation,chats,contacts FROM service_connections WHERE user_id=$1 AND provider=$2 AND base_url=$3 AND client_id=$4`, userFrom(r).ID, p.ID, p.BaseURL, p.ClientID).Scan(&enc, &out.Client.UserID, &out.Generation, &out.Chats, &out.Contacts)
 	if e != nil {
 		return out, connections.ErrRemote
 	}
@@ -96,13 +97,13 @@ func (s *Server) connectionList(w http.ResponseWriter, r *http.Request) {
 	for _, id := range []string{"socialnet", "messenger"} {
 		p, configured := s.connectionProvider(id)
 		var account string
-		var chats bool
-		e := s.DB.QueryRowContext(r.Context(), `SELECT account_name,chats FROM service_connections WHERE user_id=$1 AND provider=$2 AND base_url=$3 AND client_id=$4`, userFrom(r).ID, id, p.BaseURL, p.ClientID).Scan(&account, &chats)
+		var chats, contacts bool
+		e := s.DB.QueryRowContext(r.Context(), `SELECT account_name,chats,contacts FROM service_connections WHERE user_id=$1 AND provider=$2 AND base_url=$3 AND client_id=$4`, userFrom(r).ID, id, p.BaseURL, p.ClientID).Scan(&account, &chats, &contacts)
 		if e != nil && !errors.Is(e, sql.ErrNoRows) {
 			fail(w, e)
 			return
 		}
-		out = append(out, map[string]any{"provider": id, "configured": configured, "connected": configured && e == nil, "account": account, "chats": chats, "url": p.BaseURL})
+		out = append(out, map[string]any{"provider": id, "configured": configured, "connected": configured && e == nil, "account": account, "chats": chats, "contacts": contacts, "url": p.BaseURL})
 	}
 	writeJSON(w, 200, out)
 }
@@ -121,10 +122,17 @@ func (s *Server) connectionStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Chats bool `json:"chats"`
+		Chats    bool  `json:"chats"`
+		Contacts *bool `json:"contacts"`
 	}
 	if readJSON(r, &in) != nil {
 		writeErr(w, 400, "Неверный запрос")
+		return
+	}
+	// Older clients always requested contacts. Only Messenger supports chat-only.
+	contacts := p.ID == "socialnet" || in.Contacts == nil || *in.Contacts
+	if !contacts && !in.Chats {
+		writeErr(w, 400, "Выберите контакты или чаты")
 		return
 	}
 	state := secure.Token(32)
@@ -144,7 +152,7 @@ func (s *Server) connectionStart(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 	_, e = tx.ExecContext(r.Context(), `DELETE FROM service_connection_states WHERE expires_at<=now() OR (user_id=$1 AND provider=$2)`, userFrom(r).ID, p.ID)
 	if e == nil {
-		_, e = tx.ExecContext(r.Context(), `INSERT INTO service_connection_states(hash,user_id,session_hash,provider,encrypted_verifier,chats,base_url,client_id,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,now()+interval '5 minutes')`, secure.SHA256Hex(state), userFrom(r).ID, secure.SHA256Hex(tokenFrom(r)), p.ID, enc, in.Chats, p.BaseURL, p.ClientID)
+		_, e = tx.ExecContext(r.Context(), `INSERT INTO service_connection_states(hash,user_id,session_hash,provider,encrypted_verifier,chats,contacts,base_url,client_id,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+interval '5 minutes')`, secure.SHA256Hex(state), userFrom(r).ID, secure.SHA256Hex(tokenFrom(r)), p.ID, enc, in.Chats, contacts, p.BaseURL, p.ClientID)
 	}
 	if e == nil {
 		e = tx.Commit()
@@ -154,7 +162,7 @@ func (s *Server) connectionStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	callback := strings.TrimRight(s.Cfg.PublicURL, "/") + "/api/connections/" + p.ID + "/callback"
-	writeJSON(w, 200, map[string]string{"authorization_url": p.Authorize(callback, state, challenge, in.Chats)})
+	writeJSON(w, 200, map[string]string{"authorization_url": p.Authorize(callback, state, challenge, contacts, in.Chats)})
 }
 func (s *Server) connectionCallback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -170,8 +178,8 @@ func (s *Server) connectionCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var enc []byte
-	var chats bool
-	e := s.DB.QueryRowContext(r.Context(), `UPDATE service_connection_states SET consumed=true WHERE hash=$1 AND user_id=$2 AND session_hash=$3 AND provider=$4 AND base_url=$5 AND client_id=$6 AND expires_at>now() AND NOT consumed RETURNING encrypted_verifier,chats`, secure.SHA256Hex(state), userFrom(r).ID, secure.SHA256Hex(tokenFrom(r)), p.ID, p.BaseURL, p.ClientID).Scan(&enc, &chats)
+	var chats, contacts bool
+	e := s.DB.QueryRowContext(r.Context(), `UPDATE service_connection_states SET consumed=true WHERE hash=$1 AND user_id=$2 AND session_hash=$3 AND provider=$4 AND base_url=$5 AND client_id=$6 AND expires_at>now() AND NOT consumed RETURNING encrypted_verifier,chats,contacts`, secure.SHA256Hex(state), userFrom(r).ID, secure.SHA256Hex(tokenFrom(r)), p.ID, p.BaseURL, p.ClientID).Scan(&enc, &chats, &contacts)
 	if e != nil {
 		writeErr(w, 400, "Подключение истекло или уже использовано. Начните заново во вкладке Контакты.")
 		return
@@ -197,7 +205,7 @@ func (s *Server) connectionCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	client.Token = t.AccessToken
-	for _, scope := range strings.Fields(p.Scopes(chats)) {
+	for _, scope := range strings.Fields(p.Scopes(contacts, chats)) {
 		if !slices.Contains(strings.Fields(t.Scope), scope) {
 			_ = client.Revoke(r.Context())
 			writeErr(w, 403, "Сервис не предоставил запрошенные права")
@@ -231,7 +239,7 @@ func (s *Server) connectionCallback(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "Подключение отменено. Начните заново.")
 		return
 	}
-	_, e = tx.ExecContext(r.Context(), `INSERT INTO service_connections(user_id,provider,generation,base_url,client_id,encrypted_token,remote_id,account_name,chats) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(user_id,provider) DO UPDATE SET generation=EXCLUDED.generation,base_url=EXCLUDED.base_url,client_id=EXCLUDED.client_id,encrypted_token=EXCLUDED.encrypted_token,remote_id=EXCLUDED.remote_id,account_name=EXCLUDED.account_name,chats=EXCLUDED.chats,updated_at=now()`, userFrom(r).ID, p.ID, secure.Token(32), p.BaseURL, p.ClientID, enc, id, name, chats)
+	_, e = tx.ExecContext(r.Context(), `INSERT INTO service_connections(user_id,provider,generation,base_url,client_id,encrypted_token,remote_id,account_name,chats,contacts) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(user_id,provider) DO UPDATE SET generation=EXCLUDED.generation,base_url=EXCLUDED.base_url,client_id=EXCLUDED.client_id,encrypted_token=EXCLUDED.encrypted_token,remote_id=EXCLUDED.remote_id,account_name=EXCLUDED.account_name,chats=EXCLUDED.chats,contacts=EXCLUDED.contacts,updated_at=now()`, userFrom(r).ID, p.ID, secure.Token(32), p.BaseURL, p.ClientID, enc, id, name, chats, contacts)
 	if e == nil {
 		_, e = tx.ExecContext(r.Context(), `DELETE FROM service_connection_states WHERE hash=$1`, secure.SHA256Hex(state))
 	}
@@ -286,13 +294,22 @@ func (s *Server) connectionData(w http.ResponseWriter, r *http.Request) {
 	var out any
 	switch r.PathValue("kind") {
 	case "contacts":
+		if !c.Contacts {
+			writeErr(w, 403, "Контакты не подключены")
+			return
+		}
 		out, e = c.Client.Contacts(r.Context(), r.URL.Query().Get("after"))
 	case "chats":
 		if !c.Chats {
 			writeErr(w, 403, "Чаты не подключены")
 			return
 		}
-		out, e = c.Client.Chats(r.Context(), r.URL.Query().Get("before"))
+		var chats connections.ChatPage
+		chats, e = c.Client.Chats(r.Context(), r.URL.Query().Get("before"))
+		if c.Client.ID == "messenger" {
+			chats.Generation = c.Generation
+		}
+		out = chats
 	default:
 		writeErr(w, 404, "Не найдено")
 		return
@@ -323,11 +340,16 @@ func (s *Server) connectionMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == "POST" {
 		var body struct {
-			Text      string `json:"text"`
-			RequestID string `json:"request_id"`
+			Text       string `json:"text"`
+			Generation string `json:"generation"`
+			RequestID  string `json:"request_id"`
 		}
 		if readJSON(r, &body) != nil || !connectionRequestID.MatchString(body.RequestID) || strings.TrimSpace(body.Text) == "" || utf8.RuneCountInString(body.Text) > 4000 {
 			writeErr(w, 400, "Введите сообщение до 4000 символов")
+			return
+		}
+		if body.Generation != "" && body.Generation != c.Generation {
+			writeErr(w, 409, "Подключение изменилось")
 			return
 		}
 		if !s.allow(r, "connection-send", 60, time.Minute) {

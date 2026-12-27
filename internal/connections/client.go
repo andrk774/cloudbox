@@ -35,15 +35,20 @@ func (p Provider) Path(social, messenger string) string {
 	}
 	return messenger
 }
-func (p Provider) Scopes(chats bool) string {
-	v := p.Path("profile offline", "contacts")
-	if chats {
-		v += " messages"
+func (p Provider) Scopes(contacts, chats bool) string {
+	scopes := []string{}
+	if p.ID == "socialnet" {
+		scopes = append(scopes, "profile", "offline")
+	} else if contacts {
+		scopes = append(scopes, "contacts")
 	}
-	return v
+	if chats {
+		scopes = append(scopes, "messages")
+	}
+	return strings.Join(scopes, " ")
 }
-func (p Provider) Authorize(callback, state, challenge string, chats bool) string {
-	q := url.Values{"client_id": {p.ClientID}, "redirect_uri": {callback}, "state": {state}, "code_challenge": {challenge}, "code_challenge_method": {"S256"}, "response_type": {"code"}, "scope": {p.Scopes(chats)}}
+func (p Provider) Authorize(callback, state, challenge string, contacts, chats bool) string {
+	q := url.Values{"client_id": {p.ClientID}, "redirect_uri": {callback}, "state": {state}, "code_challenge": {challenge}, "code_challenge_method": {"S256"}, "response_type": {"code"}, "scope": {p.Scopes(contacts, chats)}}
 	return strings.TrimRight(p.BaseURL, "/") + p.Path("/oauth/authorize", "/cloudbox-connect") + "?" + q.Encode()
 }
 func (c Client) Request(ctx context.Context, method, path string, body io.Reader, contentType string) (*http.Response, error) {
@@ -211,14 +216,16 @@ func (c Client) Contacts(ctx context.Context, after string) (ContactsPage, error
 }
 
 type Chat struct {
-	ID     string `json:"id"`
-	Title  string `json:"title"`
-	Unread any    `json:"unread"`
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Unread    any    `json:"unread"`
+	Protected bool   `json:"protected,omitempty"`
 }
 type ChatPage struct {
-	Items []Chat `json:"items"`
-	Next  string `json:"next"`
-	Limit int    `json:"limit,omitempty"`
+	Items      []Chat `json:"items"`
+	Next       string `json:"next"`
+	Limit      int    `json:"limit,omitempty"`
+	Generation string `json:"generation,omitempty"`
 }
 
 func (c Client) Chats(ctx context.Context, before string) (ChatPage, error) {
@@ -244,7 +251,7 @@ func (c Client) Chats(ctx context.Context, before string) (ChatPage, error) {
 		if c.ID == "messenger" {
 			unread = v["unreadCount"]
 		}
-		out.Items = append(out.Items, Chat{str(v, "id"), title, unread})
+		out.Items = append(out.Items, Chat{ID: str(v, "id"), Title: title, Unread: unread, Protected: v["e2eeRequired"] == true})
 	}
 	return out, nil
 }
@@ -308,4 +315,14 @@ func (c Client) Send(ctx context.Context, id, text, requestID string) error {
 	}
 	b, _ := json.Marshal(payload)
 	return c.JSON(ctx, "POST", c.Path("/api/v1/conversations/"+id+"/messages", "/v1/cloudbox/conversations/"+id+"/messages"), strings.NewReader(string(b)), "application/json", nil)
+}
+
+// SendFile uploads bytes to a specific conversation. Never sends a CloudBox
+// token or a public download link as a substitute for the attachment.
+func (c Client) SendFile(ctx context.Context, chat, name, requestID string, body io.Reader) error {
+	if c.ID != "messenger" || !ValidID(chat) || !ValidID(requestID) || name == "" {
+		return ErrRemote
+	}
+	query := url.Values{"clientMsgId": {requestID}, "name": {name}}
+	return c.JSON(ctx, "POST", "/v1/cloudbox/conversations/"+chat+"/files?"+query.Encode(), body, "application/octet-stream", nil)
 }

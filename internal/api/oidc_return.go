@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/andrk774/cloudbox/internal/files"
 	"github.com/andrk774/cloudbox/internal/secure"
 )
 
@@ -14,10 +15,20 @@ func oidcReturnTarget(query url.Values, allow bool) (string, bool) {
 	if !present {
 		return "/", true
 	}
-	if !allow || len(values) != 1 || (values[0] != "/docs/" && values[0] != "/ecosystem/") {
+	if !allow || len(values) != 1 {
 		return "", false
 	}
-	return values[0], true
+	if values[0] == "/docs/" || values[0] == "/ecosystem/" || privateFileReturn(values[0]) {
+		return values[0], true
+	}
+	return "", false
+}
+
+const privateFilePrefix = "/#/file-id/"
+
+func privateFileReturn(raw string) bool {
+	id, ok := strings.CutPrefix(raw, privateFilePrefix)
+	return ok && files.ValidID(id)
 }
 
 // The optional destination is covered by the same signature as the PKCE flow.
@@ -33,10 +44,14 @@ func parseOIDCFlowCookie(value, secret string) ([]string, string, bool) {
 	}
 	destination := "/"
 	if len(parts) == 5 {
-		if parts[3] != "docs" && parts[3] != "ecosystem" {
+		switch {
+		case parts[3] == "docs" || parts[3] == "ecosystem":
+			destination = "/" + parts[3] + "/"
+		case strings.HasPrefix(parts[3], "file-") && files.ValidID(strings.TrimPrefix(parts[3], "file-")):
+			destination = privateFilePrefix + strings.TrimPrefix(parts[3], "file-")
+		default:
 			return nil, "", false
 		}
-		destination = "/" + parts[3] + "/"
 	}
 	return parts[:3], destination, true
 }
