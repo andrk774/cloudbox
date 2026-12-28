@@ -1,21 +1,20 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:open_filex/open_filex.dart';
-import 'package:path_provider/path_provider.dart';
 
 import '../api.dart';
 import '../offline.dart';
-import '../preview_download.dart';
 import '../storage.dart';
 import '../fcm_push.dart';
 import 'offline.dart';
 import 'settings.dart';
 import 'ai_summary.dart';
 import 'archives.dart';
+import 'transfers.dart';
+import '../upload_queue.dart';
+import 'file_preview.dart';
 
 /// Содержимое папки (parent == null — корень).
 class FilesScreen extends StatefulWidget {
@@ -37,9 +36,7 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
   String? _error;
   String _query = '';
   List<Node>? _found;
-  final Map<String, double> _uploads = {}; // имя → прогресс
-  String? _opening;
-  bool _aiAvailable=false;
+  bool _aiAvailable = false;
 
   CloudBoxApi get api => widget.api;
 
@@ -49,7 +46,9 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     if (widget.parent == null) FcmPush.resume().ignore();
     _load();
-    api.aiAvailable().then((value){if(mounted)setState(()=>_aiAvailable=value);});
+    api.aiAvailable().then((value) {
+      if (mounted) setState(() => _aiAvailable = value);
+    });
   }
 
   @override
@@ -110,27 +109,37 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
     }
   }
 
-  void _toast(String m) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
+  void _toast(String m) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
 
   Future<void> _offlineFiles() async {
     final store = await OfflineStore.forAccount(api.base.toString(), api.user);
     if (!mounted) return;
-    Navigator.of(context).push(MaterialPageRoute(builder: (_) => OfflineScreen(store: store)));
+    Navigator.of(context)
+        .push(MaterialPageRoute(builder: (_) => OfflineScreen(store: store)));
   }
 
   Future<void> _saveOffline(Node n) async {
     try {
       _toast('Сохраняю «${n.name}»…');
-      final store = await OfflineStore.forAccount(api.base.toString(), api.user);
+      final store = await OfflineStore.forAccount(
+        api.base.toString(),
+        api.user,
+      );
       final bytes = await api.download(n.id);
       final account = await Storage.load();
-      if (!mounted || account == null || CloudBoxApi.normalizeServer(account.server) != api.base || account.user != api.user) {
+      if (!mounted ||
+          account == null ||
+          CloudBoxApi.normalizeServer(account.server) != api.base ||
+          account.user != api.user) {
         await bytes.listen((_) {}).cancel();
         return;
       }
       await store.save(n, bytes);
       if (mounted) _toast('«${n.name}» доступен без интернета');
-    } catch (e) { if (mounted) _toast('Не удалось сохранить: $e'); }
+    } catch (e) {
+      if (mounted) _toast('Не удалось сохранить: $e');
+    }
   }
 
   Future<String?> _ask(String title, String label, [String value = '']) {
@@ -139,23 +148,39 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(title),
-        content: TextField(controller: c, autofocus: true, decoration: InputDecoration(labelText: label), onSubmitted: (v) => Navigator.pop(ctx, v)),
+        content: TextField(
+          controller: c,
+          autofocus: true,
+          decoration: InputDecoration(labelText: label),
+          onSubmitted: (v) => Navigator.pop(ctx, v),
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('OK')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, c.text),
+            child: const Text('OK'),
+          ),
         ],
       ),
     );
   }
 
   Future<void> _open(Node n) async {
-    if (_opening != null) return;
     if (n.e2e) {
-      _toast('Зашифрованные (E2E) папки открываются в веб-версии CloudBox: расшифровка в приложении пока не поддерживается');
+      _toast(
+        'Зашифрованные (E2E) папки открываются в веб-версии CloudBox: расшифровка в приложении пока не поддерживается',
+      );
       return;
     }
     if (n.isDir) {
-      await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => FilesScreen(api: api, parent: n.id, title: n.name)));
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => FilesScreen(api: api, parent: n.id, title: n.name),
+        ),
+      );
       if (mounted && _shared && _found != null) await _load();
       return;
     }
@@ -163,54 +188,29 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
       await showArchiveCenter(context, api, download: n);
       return;
     }
-    try {
-      setState(() => _opening = n.id);
-      _toast('Скачиваю «${n.name}»…');
-      final dir = await getTemporaryDirectory();
-      final scope = OfflineStore.accountKey(api.base.toString(), api.user);
-      await openDownloadedPreview(node: n, bytes: await api.download(n.id),
-        directory: Directory('${dir.path}/previews/$scope'),
-        accountIsCurrent: () async {
-          final account = await Storage.load();
-          return mounted && account != null && account.user == api.user && CloudBoxApi.normalizeServer(account.server) == api.base;
-        },
-        open: (path) async {
-          final r = await OpenFilex.open(path);
-          if (r.type != ResultType.done) throw ApiException(0, 'Нет приложения, чтобы открыть этот файл');
-        });
-    } catch (e) {
-      if (mounted) _toast('Не удалось открыть файл: $e');
-    } finally {
-      if (mounted) setState(() => _opening = null);
-    }
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => FilePreviewScreen(api: api, node: n),
+      ),
+    );
   }
 
   Future<void> _upload() async {
     final res = await FilePicker.pickFiles(); // пустой список — пользователь отменил выбор
+    final queue = await UploadQueue.forAccount(api);
     for (final pf in res) {
       if (pf.path == null) continue;
-      final file = File(pf.path!);
-      setState(() => _uploads[pf.name] = 0);
-      final raf = await file.open();
       try {
-        await api.upload(
-          parent: widget.parent,
-          name: pf.name,
-          size: await raf.length(),
-          read: (off, len) async {
-            await raf.setPosition(off);
-            return Uint8List.fromList(await raf.read(len));
-          },
-          onProgress: (p) => mounted ? setState(() => _uploads[pf.name] = p) : null,
-        );
-      } on ApiException catch (e) {
-        _toast('«${pf.name}»: ${e.message}');
-      } finally {
-        await raf.close();
-        if (mounted) setState(() => _uploads.remove(pf.name));
+        await queue.enqueue(File(pf.path!), pf.name, widget.parent);
+      } catch (_) {
+        if (mounted) _toast('Не удалось добавить «${pf.name}» в очередь');
       }
     }
-    _load();
+    if (!mounted) return;
+    await Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (_) => TransfersScreen(api: api)));
+    if (mounted) _load();
   }
 
   Future<void> _newFolder() async {
@@ -228,64 +228,118 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
     showModalBottomSheet<void>(
       context: context,
       builder: (ctx) => SafeArea(
-        child: Wrap(children: [
-          ListTile(title: Text(n.name, style: const TextStyle(fontWeight: FontWeight.w600))),
-          if (!n.e2e) ListTile(leading: const Icon(Icons.download_outlined), title: Text(n.isDir?'Скачать проверенный ZIP':'Скачать с проверкой SHA-256'), onTap: () {
-            Navigator.pop(ctx); showArchiveCenter(context,api,download:n,zip:n.isDir);
-          }),
-          if (_aiAvailable && !n.isDir && !n.e2e) ListTile(
-            leading: const Icon(Icons.auto_awesome), title: const Text('Пересказать с ИИ'), onTap: () {
-              Navigator.pop(context);
-              Navigator.of(context).push(MaterialPageRoute(builder: (_) => AiSummaryScreen(api: api, node: n)));
-            }),
-          if (!n.isDir && !n.e2e) ListTile(leading: const Icon(Icons.offline_pin), title: const Text('Сохранить без интернета'), onTap: () {
-            Navigator.pop(ctx); _saveOffline(n);
-          }),
-          if (!n.e2e) ListTile(leading: const Icon(Icons.open_in_new), title: const Text('Открыть'), onTap: () {
-            Navigator.pop(ctx);
-            _open(n);
-          }),
-          if (n.canWrite ?? (_found != null || (_listing?.canWrite ?? false))) ListTile(
-            leading: const Icon(Icons.edit),
-            title: const Text('Переименовать'),
-            onTap: () async {
-              Navigator.pop(ctx);
-              final name = (await _ask('Переименовать', 'Новое имя', n.name))?.trim();
-              if (name == null || name.isEmpty || name == n.name) return;
-              try {
-                await api.rename(n.id, name);
-                _load();
-              } on ApiException catch (e) {
-                _toast(e.message);
-              }
-            },
-          ),
-          if (n.canWrite ?? (_found != null || (_listing?.canWrite ?? false))) ListTile(
-            leading: const Icon(Icons.delete_outline),
-            title: const Text('Удалить'),
-            onTap: () async {
-              Navigator.pop(ctx);
-              try {
-                await api.trash(n.id);
-                _toast('«${n.name}» — в корзине');
-                _load();
-              } on ApiException catch (e) {
-                _toast(e.message);
-              }
-            },
-          ),
-        ]),
+        child: Wrap(
+          children: [
+            ListTile(
+              title: Text(
+                n.name,
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
+            if (!n.e2e)
+              ListTile(
+                leading: const Icon(Icons.download_outlined),
+                title: Text(
+                  n.isDir
+                      ? 'Скачать проверенный ZIP'
+                      : 'Скачать с проверкой SHA-256',
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  showArchiveCenter(context, api, download: n, zip: n.isDir);
+                },
+              ),
+            if (_aiAvailable && !n.isDir && !n.e2e)
+              ListTile(
+                leading: const Icon(Icons.auto_awesome),
+                title: const Text('Пересказать с ИИ'),
+                onTap: () {
+                  Navigator.pop(context);
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => AiSummaryScreen(api: api, node: n),
+                    ),
+                  );
+                },
+              ),
+            if (!n.isDir && !n.e2e)
+              ListTile(
+                leading: const Icon(Icons.offline_pin),
+                title: const Text('Сохранить без интернета'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _saveOffline(n);
+                },
+              ),
+            if (!n.e2e)
+              ListTile(
+                leading: const Icon(Icons.open_in_new),
+                title: const Text('Открыть'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _open(n);
+                },
+              ),
+            if (n.canWrite ?? (_found != null || (_listing?.canWrite ?? false)))
+              ListTile(
+                leading: const Icon(Icons.edit),
+                title: const Text('Переименовать'),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final name = (await _ask(
+                    'Переименовать',
+                    'Новое имя',
+                    n.name,
+                  ))?.trim();
+                  if (name == null || name.isEmpty || name == n.name) return;
+                  try {
+                    await api.rename(n.id, name);
+                    _load();
+                  } on ApiException catch (e) {
+                    _toast(e.message);
+                  }
+                },
+              ),
+            if (n.canWrite ?? (_found != null || (_listing?.canWrite ?? false)))
+              ListTile(
+                leading: const Icon(Icons.delete_outline),
+                title: const Text('Удалить'),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  try {
+                    await api.trash(n.id);
+                    _toast('«${n.name}» — в корзине');
+                    _load();
+                  } on ApiException catch (e) {
+                    _toast(e.message);
+                  }
+                },
+              ),
+          ],
+        ),
       ),
     );
   }
 
   Widget _leading(Node n) {
-    if (n.isDir) return Icon(n.e2e ? Icons.lock : Icons.folder, color: n.e2e ? Colors.teal : Colors.amber.shade700, size: 36);
+    if (n.isDir) {
+      return Icon(
+        n.e2e ? Icons.lock : Icons.folder,
+        color: n.e2e ? Colors.teal : Colors.amber.shade700,
+        size: 36,
+      );
+    }
     if (n.hasThumb) {
       return ClipRRect(
         borderRadius: BorderRadius.circular(6),
-        child: Image.network(api.thumbUrl(n.id, 128).toString(), headers: api.authHeaders, width: 40, height: 40, fit: BoxFit.cover,
-            errorBuilder: (_, _, _) => const Icon(Icons.image, size: 36)),
+        child: Image.network(
+          api.thumbUrl(n.id, 128).toString(),
+          headers: api.authHeaders,
+          width: 40,
+          height: 40,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => const Icon(Icons.image, size: 36),
+        ),
       );
     }
     return const Icon(Icons.insert_drive_file_outlined, size: 36);
@@ -300,26 +354,41 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
         builder: (ctx, update) => AlertDialog(
           title: const Text('Поиск файлов'),
           content: SingleChildScrollView(
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              TextFormField(
-                initialValue: query,
-                autofocus: true,
-                decoration: const InputDecoration(labelText: 'Имя или текст внутри файла'),
-                onChanged: (v) => query = v,
-                onFieldSubmitted: (_) => Navigator.pop(ctx, true),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Доступные мне'),
-                subtitle: Text(shared ? 'Общие файлы других пользователей' : 'Поиск в моих файлах'),
-                value: shared,
-                onChanged: (v) => update(() => shared = v),
-              ),
-            ]),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextFormField(
+                  initialValue: query,
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Имя или текст внутри файла',
+                  ),
+                  onChanged: (v) => query = v,
+                  onFieldSubmitted: (_) => Navigator.pop(ctx, true),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Доступные мне'),
+                  subtitle: Text(
+                    shared
+                        ? 'Общие файлы других пользователей'
+                        : 'Поиск в моих файлах',
+                  ),
+                  value: shared,
+                  onChanged: (v) => update(() => shared = v),
+                ),
+              ],
+            ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Найти')),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Найти'),
+            ),
           ],
         ),
       ),
@@ -351,9 +420,12 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
     if (node.e2e) return 'зашифрованная папка — откройте в веб-версии';
     final ref = node.id.length > 8 ? node.id.substring(0, 8) : node.id;
     return [
-      if (node.owner != null) '${node.owner} · $ref · ${node.canWrite == true ? "изменение" : "просмотр"}',
+      if (node.owner != null)
+        '${node.owner} · $ref · ${node.canWrite == true ? "изменение" : "просмотр"}',
       if (node.snippet != null) node.snippet!,
-      node.isDir ? 'папка' : '${formatSize(node.size)} · ${_date(node.updatedAt)}',
+      node.isDir
+          ? 'папка'
+          : '${formatSize(node.size)} · ${_date(node.updatedAt)}',
     ].join('\n');
   }
 
@@ -363,22 +435,54 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
     final canWrite = _listing?.canWrite ?? false;
     return Scaffold(
       appBar: AppBar(
-        title: Text(_found == null ? (widget.title ?? 'Все файлы') : (_shared ? 'Доступные мне · $_query' : 'Мои файлы · $_query')),
+        title: Text(
+          _found == null
+              ? (widget.title ?? 'Все файлы')
+              : (_shared ? 'Доступные мне · $_query' : 'Мои файлы · $_query'),
+        ),
         actions: [
-          IconButton(icon: const Icon(Icons.folder_zip_outlined), tooltip: 'Архивы и операции', onPressed: () => showArchiveCenter(context,api)),
-          IconButton(icon: const Icon(Icons.offline_pin), tooltip: 'Без интернета', onPressed: _offlineFiles),
-          IconButton(icon: Icon(_found != null ? Icons.close : Icons.search), tooltip: 'Поиск',
-              onPressed: _found != null
-                  ? () => setState(() {
-                        ++_searchGeneration;
-                        _found = null;
-                        _scheduleRightsCheck();
-                        _query = '';
-                      })
-                  : _search),
+          IconButton(
+            icon: const Icon(Icons.swap_vert),
+            tooltip: 'Передачи',
+            onPressed: () async {
+              await Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => TransfersScreen(api: api),
+                ),
+              );
+              if (mounted) _load();
+            },
+          ),
+          IconButton(
+            icon: const Icon(Icons.folder_zip_outlined),
+            tooltip: 'Архивы и операции',
+            onPressed: () => showArchiveCenter(context, api),
+          ),
+          IconButton(
+            icon: const Icon(Icons.offline_pin),
+            tooltip: 'Без интернета',
+            onPressed: _offlineFiles,
+          ),
+          IconButton(
+            icon: Icon(_found != null ? Icons.close : Icons.search),
+            tooltip: 'Поиск',
+            onPressed: _found != null
+                ? () => setState(() {
+                    ++_searchGeneration;
+                    _found = null;
+                    _scheduleRightsCheck();
+                    _query = '';
+                  })
+                : _search,
+          ),
           if (widget.parent == null)
-            IconButton(icon: const Icon(Icons.settings), tooltip: 'Настройки',
-                onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => SettingsScreen(api: api)))),
+            IconButton(
+              icon: const Icon(Icons.settings),
+              tooltip: 'Настройки',
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => SettingsScreen(api: api)),
+              ),
+            ),
         ],
       ),
       floatingActionButton: canWrite && _found == null
@@ -388,42 +492,77 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
               onPressed: () => showModalBottomSheet<void>(
                 context: context,
                 builder: (ctx) => SafeArea(
-                  child: Wrap(children: [
-                    ListTile(leading: const Icon(Icons.upload_file), title: const Text('Загрузить файлы'), onTap: () {
-                      Navigator.pop(ctx);
-                      _upload();
-                    }),
-                    ListTile(leading: const Icon(Icons.create_new_folder), title: const Text('Новая папка'), onTap: () {
-                      Navigator.pop(ctx);
-                      _newFolder();
-                    }),
-                  ]),
+                  child: Wrap(
+                    children: [
+                      ListTile(
+                        leading: const Icon(Icons.upload_file),
+                        title: const Text('Загрузить файлы'),
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _upload();
+                        },
+                      ),
+                      ListTile(
+                        leading: const Icon(Icons.create_new_folder),
+                        title: const Text('Новая папка'),
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _newFolder();
+                        },
+                      ),
+                    ],
+                  ),
                 ),
               ),
               child: const Icon(Icons.add),
             )
           : null,
       body: _error != null && items == null
-          ? Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(_error!, textAlign: TextAlign.center)))
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text(_error!, textAlign: TextAlign.center),
+              ),
+            )
           : items == null
-              ? const Center(child: CircularProgressIndicator())
-              : RefreshIndicator(
-                  onRefresh: _load,
-                  child: ListView(physics: const AlwaysScrollableScrollPhysics(), children: [
-                    for (final e in _uploads.entries)
-                      ListTile(leading: const Icon(Icons.cloud_upload), title: Text(e.key), subtitle: LinearProgressIndicator(value: e.value)),
-                    if (items.isEmpty) Padding(padding: const EdgeInsets.all(48), child: Text(_found != null ? 'Ничего не найдено' : 'Папка пуста', textAlign: TextAlign.center)),
-                    for (final n in items)
-                      ListTile(
-                        leading: _opening == n.id ? const SizedBox(width: 40, height: 40, child: CircularProgressIndicator(semanticsLabel: 'Скачивание файла')) : _leading(n),
-                        title: Text(n.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-                        subtitle: Text(_details(n), maxLines: 4, overflow: TextOverflow.ellipsis),
-                        onTap: _opening == null ? () => _open(n) : null,
-                        onLongPress: () => _menu(n),
-                        trailing: IconButton(icon: const Icon(Icons.more_vert), tooltip: 'Действия с файлом', onPressed: () => _menu(n)),
+          ? const Center(child: CircularProgressIndicator())
+          : RefreshIndicator(
+              onRefresh: _load,
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                children: [
+                  if (items.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.all(48),
+                      child: Text(
+                        _found != null ? 'Ничего не найдено' : 'Папка пуста',
+                        textAlign: TextAlign.center,
                       ),
-                  ]),
-                ),
+                    ),
+                  for (final n in items)
+                    ListTile(
+                      leading: _leading(n),
+                      title: Text(
+                        n.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        _details(n),
+                        maxLines: 4,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      onTap: () => _open(n),
+                      onLongPress: () => _menu(n),
+                      trailing: IconButton(
+                        icon: const Icon(Icons.more_vert),
+                        tooltip: 'Действия с файлом',
+                        onPressed: () => _menu(n),
+                      ),
+                    ),
+                ],
+              ),
+            ),
     );
   }
 }
