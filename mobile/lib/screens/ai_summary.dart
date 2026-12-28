@@ -10,14 +10,15 @@ class AiSummaryScreen extends StatefulWidget {
 }
 class _AiSummaryState extends State<AiSummaryScreen> {
   bool busy=false;
+  bool consent=false;
   Map<String,dynamic>? result;
   String? error;
   Future<void> generate() async {
-    if(busy)return;
+    if(busy || !consent)return;
     setState((){busy=true;error=null;});
-    try {final value=await widget.api.aiSummary(widget.node.id);if(mounted)setState(()=>result=value);}
+    try {final value=await widget.api.aiSummary(widget.node.id, consent: consent);if(mounted)setState(()=>result=value);}
     catch(e){if(mounted)setState(()=>error=e.toString());}
-    finally{if(mounted)setState(()=>busy=false);}
+    finally{if(mounted)setState((){busy=false;consent=false;});}
   }
   @override
   Widget build(BuildContext context)=>Scaffold(
@@ -27,7 +28,13 @@ class _AiSummaryState extends State<AiSummaryScreen> {
       const SizedBox(height:16),
       const Text('Текст выбранной версии будет отправлен настроенному провайдеру. Файл не изменится. Ответ может содержать ошибки.'),
       const SizedBox(height:16),
-      FilledButton(onPressed:busy?null:generate,child:Text(busy?'Готовим пересказ…':'Отправить документ и пересказать')),
+      CheckboxListTile(
+        value: consent,
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Разрешаю один раз передать текст моего документа провайдеру ИИ'),
+        onChanged: busy ? null : (value) => setState(() => consent = value ?? false),
+      ),
+      FilledButton(onPressed:busy || !consent ? null : generate,child:Text(busy?'Готовим пересказ…':'Отправить документ и пересказать')),
       if(busy)const LinearProgressIndicator(),
       if(error!=null)Padding(padding:const EdgeInsets.symmetric(vertical:16),child:Text(error!,style:TextStyle(color:Theme.of(context).colorScheme.error))),
       if(result!=null)...[

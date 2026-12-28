@@ -54,7 +54,9 @@ func TestAISummaryAccessVersionReplay(t *testing.T) {
 			t.Error("text payload required")
 		}
 		if revoke {
-			exec("DELETE FROM user_shares WHERE id=$1", share)
+			if _, err := database.Exec("UPDATE nodes SET owner_id=2 WHERE id=$1", node); err != nil {
+				t.Error(err)
+			}
 		}
 		if providerFails {
 			w.WriteHeader(503)
@@ -73,14 +75,22 @@ func TestAISummaryAccessVersionReplay(t *testing.T) {
 	if e = s.aiService().Save(context.Background(), cfg, &key); e != nil {
 		t.Fatal(e)
 	}
-	request := func(uid int64, id string) *httptest.ResponseRecorder {
-		data, _ := json.Marshal(map[string]string{"request_id": id, "version_id": version})
+	send := func(uid int64, id string, consent bool) *httptest.ResponseRecorder {
+		payload := map[string]any{"request_id": id, "version_id": version}
+		if consent {
+			payload["consent"] = true
+		}
+		data, _ := json.Marshal(payload)
 		r := httptest.NewRequest("POST", "/api/files/"+node+"/ai/summary", bytes.NewReader(data))
 		r.SetPathValue("id", node)
 		r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, &auth.User{ID: uid}))
 		w := httptest.NewRecorder()
 		s.aiSummary(w, r)
 		return w
+	}
+	request := func(uid int64, id string) *httptest.ResponseRecorder { return send(uid, id, true) }
+	if w := send(1, "request-no-consent", false); w.Code != 422 || calls != 0 {
+		t.Fatal("consent must precede transmission", w.Code, calls)
 	}
 	if w := request(2, "request-user-two-1"); w.Code != 404 {
 		t.Fatal(w.Code, w.Body.String())
@@ -107,11 +117,22 @@ func TestAISummaryAccessVersionReplay(t *testing.T) {
 		t.Fatal("duplicate invoked provider")
 	}
 	exec("INSERT INTO user_shares(id,node_id,owner_id,user_id,can_write) VALUES($1,$2,1,2,false)", share, node)
+	for _, write := range []bool{false, true} {
+		exec("UPDATE user_shares SET can_write=$1 WHERE id=$2", write, share)
+		if w = request(2, files.NewID()); w.Code != 403 || calls != 1 {
+			t.Fatal("share must not grant permission to send content", w.Code, calls)
+		}
+	}
+	exec("DELETE FROM user_shares WHERE id=$1", share)
 	revoke = true
-	if w = request(2, "request-revoked-11"); w.Code != 403 {
+	if w = request(1, "request-revoked-11"); w.Code != 403 {
 		t.Fatal("revoked result disclosed", w.Code, w.Body.String())
 	}
 	revoke = false
+	if calls != 2 {
+		t.Fatal("owner change must happen during inference")
+	}
+	exec("UPDATE nodes SET owner_id=1 WHERE id=$1", node)
 	if w = request(2, "request-revoked-22"); w.Code != 404 {
 		t.Fatal("revoked access reused", w.Code)
 	}

@@ -17,9 +17,12 @@ import (
 	"io"
 	"math"
 	"mime/multipart"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"time"
@@ -252,7 +255,7 @@ func (c Client) request(ctx context.Context, path, contentType string, body io.R
 		req.Header.Set("Idempotency-Key", c.RequestID)
 	}
 	req.Header.Set("Content-Type", contentType)
-	client := &http.Client{Timeout: 120 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := c.Settings.httpClient(120 * time.Second)
 	resp, e := client.Do(req)
 	if e != nil {
 		return errors.New("провайдер недоступен или запрос прерван")
@@ -387,6 +390,16 @@ func Cosine(a, b []float64) float64 {
 	return v
 }
 
+func (s Settings) httpClient(timeout time.Duration) *http.Client {
+	client := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if socket := os.Getenv("CB_AI_GATEWAY_SOCKET"); s.Mode == "gateway" && socket != "" {
+		client.Transport = &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		}}
+	}
+	return client
+}
+
 // Only the operator, not an API caller, can configure an internal gateway.
 func Endpoint(s Settings) (string, error) {
 	if s.Mode == "gateway" {
@@ -394,6 +407,21 @@ func Endpoint(s Settings) (string, error) {
 		u, e := url.Parse(raw)
 		if e != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") {
 			return "", errors.New("настройте CB_AI_GATEWAY_URL на сервере")
+		}
+		socket := os.Getenv("CB_AI_GATEWAY_SOCKET")
+		if socket != "" && (os.Getenv("CB_AI_GATEWAY_KEY_FILE") == "" || !filepath.IsAbs(socket)) {
+			return "", errors.New("для локального шлюза нужны управляемый ключ и абсолютный путь сокета")
+		}
+		if u.Scheme == "http" && socket == "" {
+			// Literal loopback only. Never resolve a name or use an HTTP proxy for cleartext.
+			if strings.EqualFold(u.Hostname(), "localhost") {
+				u.Host = "127.0.0.1" + strings.TrimPrefix(u.Host, u.Hostname())
+				raw = u.String()
+			}
+			ip, err := netip.ParseAddr(u.Hostname())
+			if err != nil || !ip.IsLoopback() || ip.Zone() != "" {
+				return "", errors.New("для удалённого шлюза ИИ необходим HTTPS")
+			}
 		}
 		return raw, nil
 	}

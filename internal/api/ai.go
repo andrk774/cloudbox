@@ -80,15 +80,33 @@ func (s *Server) aiTest(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "capability": "text", "message": "Текстовая генерация работает. Запрос мог быть платным; OCR, изображения и речь не проверялись."})
 }
 
+// A share grants read access, not permission to send a document to a model.
+// Recheck both the file and its immutable version at the disclosure boundaries.
+func (s *Server) aiDocumentValid(r *http.Request, node *files.Node, version string, currentOnly bool) bool {
+	var ok bool
+	err := s.DB.QueryRowContext(r.Context(), `SELECT EXISTS(
+    SELECT 1 FROM nodes n JOIN versions v ON v.node_id=n.id AND v.owner_id=n.owner_id
+    WHERE n.id=$1 AND n.owner_id=$2 AND n.name=$3 AND v.id=$4
+      AND NOT n.is_dir AND NOT n.e2e AND n.deleted_at IS NULL
+      AND (NOT $5::boolean OR n.current_version_id=v.id))`,
+		node.ID, userFrom(r).ID, node.Name, version, currentOnly).Scan(&ok)
+	return err == nil && ok
+}
+
 // Reauthorize before reading, before sending context, and before returning results.
 // Summary always refers to an explicit immutable version, never a stale index.
 func (s *Server) aiSummary(w http.ResponseWriter, r *http.Request) {
 	var input struct {
+		Consent   bool   `json:"consent"`
 		RequestID string `json:"request_id"`
 		VersionID string `json:"version_id"`
 	}
 	if e := readJSON(r, &input); e != nil || len(input.RequestID) < 16 || len(input.RequestID) > 100 || !files.ValidID(input.VersionID) {
 		writeErr(w, 422, "нужны ID запроса и выбранной версии")
+		return
+	}
+	if !input.Consent {
+		writeErr(w, 422, "Подтвердите отправку текста выбранной версии провайдеру ИИ")
 		return
 	}
 	client, ok := s.aiClient(w, r, input.RequestID)
@@ -97,9 +115,13 @@ func (s *Server) aiSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	uid := userFrom(r).ID
-	perm, n, e := s.Files.Access(r.Context(), uid, id)
+	_, n, e := s.Files.Access(r.Context(), uid, id)
 	if e != nil {
 		fail(w, e)
+		return
+	}
+	if n.OwnerID != uid {
+		writeErr(w, 403, "Для пересказа выберите собственный документ")
 		return
 	}
 	if n.E2E || n.IsDir {
@@ -107,7 +129,7 @@ func (s *Server) aiSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var size int64
-	if e = s.DB.QueryRowContext(r.Context(), "SELECT size FROM versions WHERE id=$1 AND node_id=$2", input.VersionID, id).Scan(&size); e != nil {
+	if e = s.DB.QueryRowContext(r.Context(), "SELECT size FROM versions WHERE id=$1 AND node_id=$2 AND owner_id=$3", input.VersionID, id, uid).Scan(&size); e != nil {
 		writeErr(w, 404, "версия не найдена")
 		return
 	}
@@ -115,7 +137,7 @@ func (s *Server) aiSummary(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 422, "для пересказа выберите документ до 20 МиБ")
 		return
 	}
-	blob, _, e := s.Files.Open(r.Context(), perm.Owner, id, input.VersionID)
+	blob, _, e := s.Files.Open(r.Context(), uid, id, input.VersionID)
 	if e != nil {
 		fail(w, e)
 		return
@@ -138,7 +160,7 @@ func (s *Server) aiSummary(w http.ResponseWriter, r *http.Request) {
 	if len(content) >= textext.MaxText-4 {
 		partial = true
 	}
-	if _, fresh, e := s.Files.Access(r.Context(), uid, id); e != nil || fresh.E2E {
+	if !s.aiDocumentValid(r, n, input.VersionID, false) {
 		writeErr(w, 403, "Доступ к документу изменился")
 		return
 	}
@@ -147,7 +169,7 @@ func (s *Server) aiSummary(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 502, e.Error())
 		return
 	}
-	if _, fresh, e := s.Files.Access(r.Context(), uid, id); e != nil || fresh.E2E {
+	if !s.aiDocumentValid(r, n, input.VersionID, false) {
 		writeErr(w, 403, "Доступ к документу изменился")
 		return
 	}

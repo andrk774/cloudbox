@@ -1,12 +1,15 @@
 'use strict';
 async function detAI(n,pane){
  const full=await api('GET','/api/files/'+n.id),result=h('div',{'aria-live':'polite'});
- const button=h('button',{class:'btn primary'},'Кратко пересказать');let busy=false;
- pane.replaceChildren(h('p',{class:'hint'},'Выбранная версия документа будет отправлена настроенному провайдеру ИИ. Файл не изменится. Ответ может содержать ошибки.'),button,result);
- button.onclick=async()=>{if(busy)return;busy=true;button.disabled=true;result.textContent='Готовим пересказ…';
-  try{const x=await api('POST','/api/files/'+n.id+'/ai/summary',{version_id:full.version_id,request_id:crypto.randomUUID()});
+ const consent=h('input',{type:'checkbox',autocomplete:'off'});
+ const button=h('button',{class:'btn primary',disabled:true},'Кратко пересказать');let busy=false;
+ consent.onchange=()=>{button.disabled=busy||!consent.checked;};
+ pane.replaceChildren(h('p',{class:'hint'},'Пересказ доступен владельцу файла. Ответ может содержать ошибки.'),
+  h('label',{class:'check'},consent,'Разрешаю передать текст выбранной версии провайдеру ИИ для одного пересказа.'),button,result);
+ button.onclick=async()=>{if(busy||!consent.checked)return;busy=true;consent.disabled=button.disabled=true;result.textContent='Готовим пересказ…';
+  try{const x=await api('POST','/api/files/'+n.id+'/ai/summary',{version_id:full.version_id,request_id:crypto.randomUUID(),consent:consent.checked});
    result.replaceChildren(h('p',{style:'white-space:pre-wrap;overflow-wrap:anywhere'},x.text),h('a',{href:x.source.url,target:'_blank',rel:'noopener'},'Источник: '+x.source.name),h('p',{class:'hint'},'Версия: '+x.source.version_id),x.partial?h('p',{class:'hint'},'Пересказ основан на ограниченном извлечённом фрагменте. Полнота документа не подтверждена.'):h('p',{class:'hint'},'Обработано символов: '+x.characters));
-  }catch(e){result.textContent=e.message;}finally{busy=false;button.disabled=false;}
+  }catch(e){result.textContent=e.message;}finally{busy=false;consent.checked=false;consent.disabled=false;button.disabled=true;}
  };
 }
 async function aiSettingsCard(){

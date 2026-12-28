@@ -79,11 +79,12 @@ class CloudBoxApi {
     await _json('POST', '/api/diagnostics/events', body: event);
   }
   Future<bool> aiAvailable() async {try{return (await _json('GET','/api/ai/status'))['text']==true;}catch(_){return false;}}
-  Future<Map<String,dynamic>> aiSummary(String id) async {
+  Future<Map<String,dynamic>> aiSummary(String id, {required bool consent}) async {
+    if (!consent) throw ApiException(422, 'Подтвердите отправку текста провайдеру ИИ');
     final file=await _json('GET','/api/files/$id');
     final random=Random.secure();
     final requestId=List.generate(24,(_)=>random.nextInt(256).toRadixString(16).padLeft(2,'0')).join();
-    return Map<String,dynamic>.from(await _json('POST','/api/files/$id/ai/summary',body:{'version_id':file['version_id'],'request_id':requestId}));
+    return Map<String,dynamic>.from(await _json('POST','/api/files/$id/ai/summary',body:{'version_id':file['version_id'],'request_id':requestId,'consent':consent}));
   }
 
   Future<bool> registerFcm(String token, String binding) async {

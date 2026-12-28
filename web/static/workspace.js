@@ -85,14 +85,15 @@ window.CloudWorkspace = (() => {
     const status=await api('GET','/api/docs/ai/status');
     if(n.is_dir||n.e2e){target.replaceChildren(h('p',null,'Выберите незашифрованный документ, чтобы задать вопрос.'));return;}
     if(!status.enabled){target.replaceChildren(h('div',{class:'cw-ai-intro'},icon('spark'),h('h3',null,'Помощник по документам'),h('p',null,'Краткий пересказ и ответы на вопросы по содержимому выбранного файла.'),h('div',{class:'cw-ai-status'},'ИИ пока не подключён'),h('p',{class:'hint'},'Администратор должен настроить провайдера и модель. Содержимое файлов сейчас никуда не отправляется.')));await formatPanel(n,target,status);return;}
+    const full=await api('GET','/api/files/'+n.id);
     const question=h('textarea',{rows:3,placeholder:'Что важно в этом документе?','aria-label':'Вопрос по документу',maxlength:2000});
     const consent=h('input',{type:'checkbox'}),result=h('div',{class:'cw-ai-answer','aria-live':'polite'});
     const summary=h('button',{class:'btn',disabled:true},'Пересказать документ'),ask=h('button',{class:'btn primary',disabled:true},'Спросить');
     consent.addEventListener('change',()=>summary.disabled=ask.disabled=!consent.checked);
-    const send=async summarise=>{if(!consent.checked)return;summary.disabled=ask.disabled=true;result.textContent='Читаю документ…';try{const data=await api('POST','/api/files/'+n.id+'/assistant',{question:summarise?'Кратко перескажи документ: основные мысли, решения и важные детали.':question.value,consent:true});result.replaceChildren(...[h('div',{class:'cw-ai-text'},data.answer),h('a',{href:'#/file/'+n.id},'Источник: '+n.name),data.truncated?h('p',{class:'hint'},'Ответ основан на начальной части большого документа.'):null].filter(Boolean));}catch(e){result.textContent=e.message;}finally{summary.disabled=ask.disabled=!consent.checked;}};
+    const send=async summarise=>{if(!consent.checked||consent.disabled)return;consent.disabled=summary.disabled=ask.disabled=true;result.textContent='Читаю документ…';try{const data=await api('POST','/api/files/'+n.id+'/assistant',{question:summarise?'Кратко перескажи документ: основные мысли, решения и важные детали.':question.value,version_id:full.version_id,consent:consent.checked});result.replaceChildren(...[h('div',{class:'cw-ai-text'},data.answer),h('a',{href:'#/file/'+n.id},'Источник: '+n.name),data.truncated?h('p',{class:'hint'},'Ответ основан на начальной части большого документа.'):null].filter(Boolean));}catch(e){result.textContent=e.message;}finally{consent.checked=false;consent.disabled=false;summary.disabled=ask.disabled=true;}};
     summary.onclick=()=>send(true);ask.onclick=()=>send(false);
     target.replaceChildren(h('div',{class:'cw-ai-intro'},icon('spark'),h('h3',null,'Обсудим документ'),h('p',null,'Ответы опираются на выбранный файл. Проверяйте важные выводы по оригиналу.')),
-      h('label',{class:'check'},consent,'Разрешаю передать текст этого документа провайдеру '+status.provider),summary,question,ask,result);
+      h('label',{class:'check'},consent,'Разрешаю однократно передать имя и текст этой версии моего документа и вопрос провайдеру '+status.provider),summary,question,ask,result);
     await formatPanel(n,target,status);
   }
   async function formatPanel(n,target,status){

@@ -70,11 +70,16 @@ func (s *Server) documentAssistant(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if node.OwnerID != userFrom(r).ID {
+		writeErr(w, 403, "Для вопросов ИИ выберите собственный документ")
+		return
+	}
 	if node.IsDir || node.E2E {
 		writeErr(w, 422, "Нужен незашифрованный документ")
 		return
 	}
 	var req struct {
+		Version  string `json:"version_id"`
 		Question string `json:"question"`
 		Consent  bool   `json:"consent"`
 	}
@@ -85,6 +90,10 @@ func (s *Server) documentAssistant(w http.ResponseWriter, r *http.Request) {
 	req.Question = strings.TrimSpace(req.Question)
 	if !req.Consent {
 		writeErr(w, 422, "Подтвердите отправку текста документа провайдеру ИИ")
+		return
+	}
+	if node.VersionID == nil || req.Version != *node.VersionID || req.Version == "" {
+		writeErr(w, 409, "Документ изменился. Откройте его заново и подтвердите отправку.")
 		return
 	}
 	if req.Question == "" || len([]rune(req.Question)) > 2000 {
@@ -103,7 +112,7 @@ func (s *Server) documentAssistant(w http.ResponseWriter, r *http.Request) {
 	var text, version string
 	err := s.DB.QueryRowContext(r.Context(), `SELECT left(t.content,32001),t.version_id::text FROM node_text t
  JOIN nodes n ON n.id=t.node_id AND n.current_version_id=t.version_id
- WHERE n.id=$1 AND NOT n.e2e AND n.deleted_at IS NULL`, node.ID).Scan(&text, &version)
+ WHERE n.id=$1 AND NOT n.e2e AND n.deleted_at IS NULL AND n.owner_id=$2 AND t.version_id=$3`, node.ID, userFrom(r).ID, req.Version).Scan(&text, &version)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && strings.TrimSpace(text) == "" {
 		writeErr(w, 422, "Текст документа пока не извлечён. Попробуйте позже; скан без текстового слоя требует распознавания.")
 		return
@@ -118,9 +127,6 @@ func (s *Server) documentAssistant(w http.ResponseWriter, r *http.Request) {
 		content = content[:32000]
 	}
 	// Recheck access immediately before transmitting the text, and again before returning the answer.
-	if _, _, allowed := s.acc(w, r, node.ID, false); !allowed {
-		return
-	}
 	client := &http.Client{Timeout: 75 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
@@ -130,16 +136,16 @@ func (s *Server) documentAssistant(w http.ResponseWriter, r *http.Request) {
 	}
 	client.Transport = transport
 	defer client.CloseIdleConnections()
+	if !s.aiDocumentValid(r, node, version, true) {
+		writeErr(w, 409, "Документ или доступ изменились. Откройте документ заново.")
+		return
+	}
 	answer, err := askDocument(r.Context(), client, cfg, node.Name, string(content), req.Question)
 	if err != nil {
 		writeErr(w, 502, "ИИ-провайдер не вернул ответ. Проверьте подключение и модель.")
 		return
 	}
-	if _, _, allowed := s.acc(w, r, node.ID, false); !allowed {
-		return
-	}
-	var current bool
-	if err = s.DB.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM nodes WHERE id=$1 AND current_version_id::text=$2 AND deleted_at IS NULL AND NOT e2e)`, node.ID, version).Scan(&current); err != nil || !current {
+	if !s.aiDocumentValid(r, node, version, true) {
 		writeErr(w, 409, "Документ изменился. Повторите вопрос для текущей версии.")
 		return
 	}
