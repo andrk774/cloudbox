@@ -16,6 +16,7 @@ import '../diagnostics.dart';
 import 'fcm_settings.dart';
 import 'login.dart';
 import '../upload_queue.dart';
+import '../local_sign_out.dart';
 import 'transfers.dart';
 
 /// Настройки: учётная запись, место, автозагрузка фото, выход.
@@ -131,40 +132,42 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _logout() async {
-    await Diagnostics.setEnabled(false);
-    await FcmPush.disable();
     try {
-      await widget.api.logoutSession().timeout(const Duration(seconds: 5));
+      await localSignOut(
+        clearCredentials: Storage.clear,
+        cleanup: [
+          () => UploadQueue.clearAccount(widget.api),
+          () => Diagnostics.setEnabled(false),
+          () => FcmPush.disable(accountApi: widget.api),
+          () => widget.api.logoutSession().timeout(const Duration(seconds: 5)),
+          () => BackgroundNotifications.setEnabled(false),
+          AutoUpload.disable,
+          BackgroundUpload.cancel,
+          () => ArchiveOperations.clearAccount(widget.api),
+          () async {
+            final store = await OfflineStore.forAccount(
+              widget.api.base.toString(),
+              widget.api.user,
+            );
+            await store.clear();
+          },
+          () async {
+            final cache = await getTemporaryDirectory();
+            final previews = Directory(
+              '${cache.path}/previews/${OfflineStore.accountKey(widget.api.base.toString(), widget.api.user)}',
+            );
+            if (await previews.exists()) await previews.delete(recursive: true);
+          },
+        ],
+      );
     } catch (_) {
-      /* Local sign-out remains available offline. */
-    }
-    try {
-      await BackgroundNotifications.setEnabled(false);
-    } catch (_) {
-      /* Account removal also stops polling. */
-    }
-    await AutoUpload.disable();
-    try {
-      await BackgroundUpload.cancel();
-    } catch (_) {
-      /* Signing out must remain possible. */
-    }
-    final store = await OfflineStore.forAccount(
-      widget.api.base.toString(),
-      widget.api.user,
-    );
-    await ArchiveOperations.clearAccount(widget.api);
-    await UploadQueue.clearAccount(widget.api);
-    await Storage.clear();
-    await store.clear();
-    final cache = await getTemporaryDirectory();
-    final previews = Directory(
-      '${cache.path}/previews/${OfflineStore.accountKey(widget.api.base.toString(), widget.api.user)}',
-    );
-    try {
-      if (await previews.exists()) await previews.delete(recursive: true);
-    } catch (_) {
-      /* Account-scoped cache is inaccessible to another account. */
+      if (mounted) {
+        setState(
+          () => _status =
+              'Не удалось удалить локальные данные входа. Повторите выход.',
+        );
+      }
+      return;
     }
     if (!mounted) return;
     Navigator.of(context).pushAndRemoveUntil(

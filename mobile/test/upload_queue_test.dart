@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:cloudbox/api.dart';
 import 'package:cloudbox/upload_queue.dart';
+import 'package:cloudbox/local_sign_out.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -34,6 +35,102 @@ void main() {
     journal = File('${temp.path}/queue/jobs.json');
   });
   tearDown(() async => temp.delete(recursive: true));
+
+  test(
+    'journal write failure after session creation sends no file chunks',
+    () async {
+      final requests = <String>[];
+      final api = CloudBoxApi(
+        'https://c',
+        'user',
+        'p',
+        client: MockClient((r) async {
+          requests.add('${r.method} ${r.url.path}');
+          // Simulate an unavailable atomic-journal destination before the first chunk.
+          await Directory('${journal.path}.part').create();
+          return json({'id': 'session', 'received': 0});
+        }),
+      );
+      final queue = UploadQueue(
+        api,
+        journal,
+        accountCurrent: () async => true,
+        policyReason: (_) async => null,
+      );
+      await queue.enqueue(source, 'note.txt', null);
+      await until(() => queue.lastError != null);
+      expect(requests, ['POST /api/uploads']);
+      expect(queue.jobs.single.progress, 0);
+      expect(queue.lastError, contains('очередь'));
+      var signedIn = true;
+      var finalCleanup = false;
+      await localSignOut(
+        clearCredentials: () async {
+          signedIn = false;
+        },
+        cleanup: [
+          queue.closeForSignOut,
+          () async {
+            throw const FileSystemException('disk full');
+          },
+          () async {
+            finalCleanup = true;
+          },
+        ],
+      );
+      expect(signedIn, isFalse);
+      expect(finalCleanup, isTrue);
+      await queue.run();
+      expect(requests, [
+        'POST /api/uploads',
+      ], reason: 'closed queue cannot restart after logout');
+      api.close();
+    },
+  );
+
+  test(
+    'interrupted persisted upload reopens paused with the same session',
+    () async {
+      final info = await source.stat();
+      final deadJob =
+          UploadJob(
+              'stable-id',
+              'note.txt',
+              source.path,
+              null,
+              info.size,
+              info.modified.millisecondsSinceEpoch,
+            )
+            ..session = 'existing-session'
+            ..state = 'running'
+            ..progress = .5;
+      await journal.parent.create(recursive: true);
+      await journal.writeAsString(jsonEncode([deadJob.toJson()]));
+      var calls = 0;
+      final api = CloudBoxApi(
+        'https://c',
+        'user',
+        'p',
+        client: MockClient((_) async {
+          calls++;
+          return json({});
+        }),
+      );
+      final queue = UploadQueue(
+        api,
+        journal,
+        accountCurrent: () async => true,
+        policyReason: (_) async => null,
+      );
+      await queue.initialize();
+      await queue.run();
+      expect(queue.jobs.single.state, 'paused');
+      expect(queue.jobs.single.id, 'stable-id');
+      expect(queue.jobs.single.session, 'existing-session');
+      expect(calls, 0);
+      api.close();
+    },
+  );
 
   test(
     'pause, reopen and resume use one server session without resending bytes',

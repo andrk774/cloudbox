@@ -175,7 +175,7 @@ class FcmPush {
     }
   }
 
-  static Future<void> disable() async {
+  static Future<void> disable({CloudBoxApi? accountApi}) async {
     final a = await Storage.load(),
         token = await _prefs.getString('fcm_token'),
         binding = await _prefs.getString('fcm_binding');
@@ -184,15 +184,15 @@ class FcmPush {
     await _prefs.remove('fcm_account');
     await _prefs.remove('fcm_token');
     await _prefs.setString('fcm_status', 'FCM выключен');
-    if (a != null && token != null && binding != null) {
-      final api = CloudBoxApi(a.server, a.user, a.password);
+    if ((a != null || accountApi != null) && token != null && binding != null) {
+      final api = accountApi ?? CloudBoxApi(a!.server, a.user, a.password);
       try {
         await api
             .unregisterFcm(token, binding)
             .timeout(const Duration(seconds: 5));
       } catch (_) {
       } finally {
-        api.close();
+        if (accountApi == null) api.close();
       }
     }
     try {

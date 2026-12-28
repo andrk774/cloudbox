@@ -73,9 +73,9 @@ class UploadQueue extends ChangeNotifier {
     required this.accountCurrent,
     required this.policyReason,
   });
-  static Future<UploadQueue> forAccount(CloudBoxApi api) {
+  static Future<UploadQueue> forAccount(CloudBoxApi api) async {
     final key = OfflineStore.accountKey(api.base.toString(), api.user);
-    return _instances.putIfAbsent(key, () async {
+    final pending = _instances.putIfAbsent(key, () async {
       final dir = await getApplicationSupportDirectory();
       final queue = UploadQueue(
         api,
@@ -99,6 +99,12 @@ class UploadQueue extends ChangeNotifier {
       await queue.initialize();
       return queue;
     });
+    try {
+      return await pending;
+    } catch (_) {
+      if (identical(_instances[key], pending)) _instances.remove(key);
+      rethrow;
+    }
   }
 
   Future<void> initialize() async {
@@ -115,6 +121,7 @@ class UploadQueue extends ChangeNotifier {
   }
 
   Future<void> _persist() {
+    if (_closed) return Future.value();
     final data = jsonEncode(jobs.map((e) => e.toJson()).toList());
     final next = _writes.catchError((_) {}).then((_) async {
       await journal.parent.create(recursive: true);
@@ -286,13 +293,34 @@ class UploadQueue extends ChangeNotifier {
     }
   }
 
+  Future<void> closeForSignOut() async {
+    _closed = true; // Every active writer checks before another chunk/complete.
+    try {
+      await _writes;
+    } catch (_) {
+      // A full or unavailable journal must not prevent local sign-out.
+    } finally {
+      try {
+        if (await journal.exists()) await journal.delete();
+      } catch (_) {
+        // Credentials are already cleared; this account's journal stays isolated.
+      }
+    }
+  }
+
   static Future<void> clearAccount(CloudBoxApi api) async {
     final key = OfflineStore.accountKey(api.base.toString(), api.user);
-    final queue = await forAccount(api);
-    queue._closed = true;
-    await queue._active;
-    await queue._writes;
-    if (await queue.journal.exists()) await queue.journal.delete();
-    _instances.remove(key);
+    final pending = _instances.remove(key);
+    try {
+      if (pending != null) await (await pending).closeForSignOut();
+    } catch (_) {
+      // Failed/corrupt initialization must not be cached or retried during logout.
+    } finally {
+      try {
+        final dir = await getApplicationSupportDirectory();
+        final journal = File('${dir.path}/upload-queue/$key/jobs.json');
+        if (await journal.exists()) await journal.delete();
+      } catch (_) {}
+    }
   }
 }
