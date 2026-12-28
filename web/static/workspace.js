@@ -23,7 +23,7 @@ window.CloudWorkspace = (() => {
     const folderList=all.filter(n=>n.is_dir&&!n.e2e).sort((a,b)=>Number(b.favorite)-Number(a.favorite)).slice(0,4);
     const quick=filter==='all'&&state.view==='files'&&folderList.length?h('section',{class:'cw-quick','aria-label':'Быстрый доступ к папкам'},
       h('div',{class:'cw-section-head'},h('h2',null,'Быстрый доступ'),h('span',null,'Папки в этом разделе')),
-      h('div',{class:'cw-folders'},folderList.map(n=>h('button',{class:'cw-folder',onclick:()=>openNode(n,all)},h('span',{class:'cw-folder-icon'},icon('folder')),h('span',null,h('strong',null,n.name),h('small',null,n.favorite?'Избранная папка':'Открыть папку')),icon('arrow'))))):null;
+      h('div',{class:'cw-folders'},folderList.map(n=>h('button',{class:'cw-folder','data-file-id':n.id,onclick:()=>openNode(n,all)},h('span',{class:'cw-folder-icon'},icon('folder')),h('span',null,h('strong',null,n.name),h('small',null,n.favorite?'Избранная папка':'Открыть папку')),icon('arrow'))))):null;
     const title=state.view==='files'?(state.crumbs.at(-1)?.name||'Все файлы'):({recent:'Недавние',favorites:'Избранное',shared:'Доступно мне',search:'Результаты поиска',tag:'Файлы с тегом'}[state.view]||'Файлы');
     const controls=h('div',{class:'cw-controls'},h('div',{class:'cw-filters','aria-label':'Тип файлов'},groups.map(([id,label])=>h('button',{class:'cw-filter'+(filter===id?' active':''),'aria-pressed':filter===id?'true':'false',onclick:()=>{filter=id;state.selected.clear();drawList();}},label))),
       h('div',{class:'cw-view-switch','aria-label':'Вид файлов'},...['list','grid'].map(v=>h('button',{class:mode===v?'active':'','aria-label':v==='list'?'Список':'Плитка','aria-pressed':mode===v?'true':'false',onclick:()=>selectMode(v)},icon(v)))));
@@ -41,7 +41,7 @@ window.CloudWorkspace = (() => {
     els.content.classList.add('cw-content');els.content.replaceChildren(h('div',{class:'cw-workspace'},main,panel));
     if(node)buildPanel();else emptyPanel();
   }
-  function tile(n,list){const card=h('article',{class:'cw-tile '+kind(n)+(state.selected.has(n.id)?' selected':''),oncontextmenu:e=>{e.preventDefault();nodeMenu(n,e.clientX,e.clientY,list);}});
+  function tile(n,list){const card=h('article',{'data-file-id':n.id,class:'cw-tile '+kind(n)+(state.selected.has(n.id)?' selected':''),oncontextmenu:e=>{e.preventDefault();nodeMenu(n,e.clientX,e.clientY,list);}});
     card.append(h('label',{class:'cw-tile-check'},h('input',{type:'checkbox','aria-label':'Выбрать '+n.name,checked:state.selected.has(n.id),onchange:e=>{e.target.checked?state.selected.add(n.id):state.selected.delete(n.id);drawList();}})),h('button',{class:'cw-tile-open',onclick:()=>n.is_dir?openNode(n,list):open(n)},h('div',{class:'cw-tile-art'},thumbIcon(n,256)),h('strong',{title:n.name},n.name),h('span',null,n.is_dir?'Папка':fmtSize(n.size))),h('button',{class:'cw-tile-more',title:'Действия с '+n.name,onclick:e=>{const r=e.currentTarget.getBoundingClientRect();nodeMenu(n,r.left-160,r.bottom,list);}},'⋯'));
     if(n.is_dir&&!n.e2e&&writable(n))attachDropTarget(card,n.id);return card;}
   function emptyPanel(){panel.replaceChildren(h('div',{class:'cw-inspector-empty'},h('span',{class:'cw-empty-orbit'},icon('file')),h('h2',null,'Всё о файле — здесь'),h('p',null,'Выберите файл, чтобы увидеть содержимое, историю изменений и доступ.'),h('div',{class:'cw-empty-features'},icon('clock'),'История версий',icon('lock'),'Права доступа',icon('spark'),'Ответы по документу')));}

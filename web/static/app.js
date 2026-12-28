@@ -1,4 +1,159 @@
 'use strict';
+
+// Motion preferences are stored locally for each signed-in profile.
+(() => {
+    const features = [["progress", "Прогресс на кнопке", "Upload progress"], ["uploads", "Окно загрузки", "Upload panel"], ["folders", "Раскрытие папок", "Folder tree"], ["delete", "Перемещение в корзину", "Move to trash"], ["gallery", "Фотогалерея", "Gallery"]];
+    const heading = ["Эффекты файлов", "File effects"];
+    const levels = ["full", "soft", "off"];
+    const root = document.documentElement;
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+    let key = "", allowed = true, intensity = "full";
+    let skipped = new Set();
+    let temporary = false;
+    function read() {
+        intensity = "full";
+        skipped.clear();
+        temporary = false;
+        try {
+            const stored = key && JSON.parse(localStorage.getItem(key) || "null");
+            if (stored && levels.includes(stored.intensity))
+                intensity = stored.intensity;
+            if (Array.isArray(stored?.off)) {
+                for (const [name] of features)
+                    if (stored.off.includes(name))
+                        skipped.add(name);
+            }
+        }
+        catch {
+            temporary = true;
+        }
+    }
+    function level() {
+        return !allowed || reduced.matches ? "off" : intensity;
+    }
+    const enabled = (name) => level() !== "off" && !skipped.has(name);
+    function apply() {
+        root.dataset.motionLevel = level();
+        root.dataset.motionOff = features.filter(([name]) => !enabled(name)).map(([name]) => name).join(" ");
+        window.dispatchEvent(new Event("mango:motion-change"));
+    }
+    function save() {
+        temporary = !key;
+        try {
+            if (key)
+                localStorage.setItem(key, JSON.stringify({ intensity, off: [...skipped] }));
+        }
+        catch {
+            temporary = true;
+        }
+        apply();
+    }
+    window.mangoMotion = {
+        enabled,
+        get level() { return level(); },
+        sync(owner, active = allowed) {
+            const next = owner == null ? "" : "mango.ui.cloud.v1." + owner;
+            if (key === next && allowed === active)
+                return;
+            if (key !== next) {
+                key = next;
+                read();
+            }
+            allowed = active;
+            apply();
+        },
+        master(active) {
+            if (allowed !== active) {
+                allowed = active;
+                apply();
+            }
+        }
+    };
+    window.addEventListener("storage", event => {
+        if (key && (event.key === key || event.key === null)) {
+            read();
+            apply();
+        }
+    });
+    reduced.addEventListener("change", apply);
+    apply();
+    function el(tag, label = "") {
+        const node = document.createElement(tag);
+        node.textContent = label;
+        return node;
+    }
+    class MotionOptions extends HTMLElement {
+        refresh = () => { };
+        connectedCallback() {
+            const en = this.lang === "en";
+            const text = (ru, english) => en ? english : ru;
+            const box = el("details");
+            box.open = this.hasAttribute("open");
+            const summary = el("summary");
+            const current = el("small");
+            summary.append(el("strong", heading[en ? 1 : 0]), current);
+            const modes = el("div");
+            modes.className = "mx-modes";
+            modes.setAttribute("role", "group");
+            modes.setAttribute("aria-label", text("Движение", "Motion"));
+            const buttons = levels.map((value, i) => {
+                const b = el("button", [text("Полное", "Full"), text("Плавное", "Subtle"), text("Выкл.", "Off")][i]);
+                b.type = "button";
+                b.onclick = () => {
+                    intensity = value;
+                    save();
+                    if (level() !== "off" && typeof b.animate === "function") {
+                        const soft = level() === "soft";
+                        b.animate([{ opacity: .72, transform: soft ? "none" : "scale(.93)" }, { opacity: 1, transform: "none" }], { duration: soft ? 130 : 300, easing: "cubic-bezier(.2,.8,.25,1)" });
+                    }
+                };
+                modes.append(b);
+                return b;
+            });
+            const list = el("div");
+            list.className = "mx-choices";
+            const switches = features.map(([name, ru, english]) => {
+                const label = el("label");
+                const toggle = el("input");
+                toggle.type = "checkbox";
+                toggle.setAttribute("role", "switch");
+                toggle.dataset.effect = name;
+                toggle.onchange = () => {
+                    if (toggle.checked)
+                        skipped.delete(name);
+                    else
+                        skipped.add(name);
+                    save();
+                };
+                label.append(el("span", text(ru, english)), toggle);
+                list.append(label);
+                return toggle;
+            });
+            const hint = el("small");
+            hint.setAttribute("role", "status");
+            box.append(summary, modes, list, hint);
+            this.replaceChildren(box);
+            this.refresh = () => {
+                buttons.forEach((b, i) => b.setAttribute("aria-pressed", String(levels[i] === intensity)));
+                switches.forEach((s, i) => { s.checked = !skipped.has(features[i][0]); });
+                current.textContent = level() === "off" ? text("Выкл.", "Off") : (features.length - skipped.size) + " / " + features.length;
+                const warning = reduced.matches ? text("В системе включено уменьшение движения. ", "Reduced motion is on. ")
+                    : !allowed ? text("Общая анимация отключена. ", "Animations are paused. ") : "";
+                hint.textContent = warning + (temporary ? text("Выбор действует до закрытия страницы.", "Settings apply to this tab only.")
+                    : text("Выбор сохраняется в этом браузере для вашего профиля.", "Saved for your profile in this browser."));
+            };
+            window.addEventListener("mango:motion-change", this.refresh);
+            this.refresh();
+        }
+        disconnectedCallback() {
+            window.removeEventListener("mango:motion-change", this.refresh);
+        }
+    }
+    if (!customElements.get("mango-motion-options"))
+        customElements.define("mango-motion-options", MotionOptions);
+})();
+
+
 /* CloudBox — веб-интерфейс: каркас, файлы, общий доступ, загрузка. Остальные разделы — views.js. */
 
 // ---------- утилиты ----------
@@ -306,7 +461,7 @@ async function boot() {
 
 async function loadMe() {
   const d = await api('GET', '/api/me');
-  state.me = d.user; state.usage = d;
+  state.me = d.user; state.usage = d; window.mangoMotion.sync(d.user.id);
 }
 
 function renderAuth(st) {
@@ -415,6 +570,90 @@ const NAV = [
   ['shares', '🔗', 'Мои ссылки'], ['activity', '📜', 'Журнал'], ['trash', '🗑️', 'Корзина'], ['settings', '⚙️', 'Настройки'], ['help', '❔', 'Помощь'],
 ];
 
+// Native links keep navigation, opening in a new tab and keyboard activation.
+// Each disclosure fetches only its own directory. Never list encrypted contents.
+function folderTree(home) {
+  let current, path = new Set();
+  const refresh = new WeakMap();
+  const root = h('div', { class: 'folder-tree' });
+  home.before(root);
+  const branch = (folder, link) => {
+    const id = folder?.id || null;
+    const label = folder?.name || 'Дерево папок';
+    const row = h('div', { class: 'tree-row' }, link);
+    const item = h(folder ? 'li' : 'div', null, row);
+    if (folder?.e2e) return item;
+    const children = h('ul', { hidden: true, 'aria-label': label });
+    item.append(children);
+    const toggle = h('button', { type: 'button', class: 'tree-toggle', onclick: () => expand(children.hidden) },
+      h('span', { 'aria-hidden': 'true' }));
+    row.append(toggle);
+    let ticket = 0;
+    function expand(open) {
+      toggle.setAttribute('aria-expanded', String(open));
+      toggle.title = (open ? 'Свернуть' : 'Развернуть') + ' · ' + label;
+      toggle.setAttribute('aria-label', toggle.title);
+      children.hidden = !open;
+      if (open) populate();
+      else { ticket++; children.replaceChildren(); }
+    }
+    async function populate() {
+      const request = ++ticket;
+      const message = h('li', { class: 'tree-note', role: 'status' }, 'Загрузка…');
+      children.replaceChildren(message);
+      try {
+        const nodes = current?.id === id ? current.items :
+          (await api('GET', '/api/files' + (id ? '?parent=' + encodeURIComponent(id) : ''))).items;
+        if (request !== ticket || !item.isConnected) return;
+        const dirs = nodes.filter(n => n.is_dir).sort((a, b) => a.name.localeCompare(b.name, 'ru', { numeric: true }));
+        if (!dirs.length) { message.textContent = 'Нет вложенных папок'; return; }
+        children.replaceChildren(...dirs.map(n => {
+          const href = (n.e2e ? '#/e2e/' : '#/files/') + encodeURIComponent(n.id);
+          const a = h('a', { href, title: n.name, 'data-folder': n.id, 'aria-current': current?.id === n.id ? 'page' : null },
+            h('span', { class: 'tree-name' }, n.name), n.e2e && h('span', { 'aria-label': 'Зашифровано' }, '🔒'));
+          if (current?.id === n.id) home.removeAttribute('aria-current');
+          return branch(n, a);
+        }));
+      } catch {
+        if (request === ticket) message.replaceChildren(h('button', { type: 'button', class: 'btn', onclick: populate }, 'Повторить'));
+      }
+    }
+    expand(false);
+    refresh.set(link, () => {
+      if (!current) expand(false);
+      else if (folder || !children.hidden) expand(true);
+    });
+    if (path.has(id)) expand(true);
+    return item;
+  };
+  root.append(branch(null, home));
+  root.addEventListener('keydown', e => {
+    const row = e.target.closest('.tree-row');
+    if (!row || e.altKey || e.ctrlKey || e.metaKey) return;
+    const toggle = $('button', row), expanded = toggle?.getAttribute('aria-expanded') === 'true';
+    const links = [...root.querySelectorAll('.tree-row a')];
+    const i = links.indexOf($('a', row));
+    if (e.key === 'ArrowDown') links[i + 1]?.focus();
+    else if (e.key === 'ArrowUp') links[i - 1]?.focus();
+    else if (e.key === 'ArrowRight' && expanded) row.nextElementSibling.querySelector('a')?.focus();
+    else if (e.key === 'ArrowLeft' && !expanded) row.closest('ul')?.previousElementSibling.querySelector('a').focus();
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') toggle?.click();
+    else return;
+    e.preventDefault();
+  });
+  return (id, data) => {
+    current = data && !data.shared_by ? { id, items: data.items } : null;
+    path = new Set(current ? data.breadcrumbs.map(c => c.id) : []);
+    const selected = current && [...root.querySelectorAll('[data-folder]')].find(a => a.dataset.folder === id);
+    if (selected) {
+      home.removeAttribute('aria-current');
+      selected.setAttribute('aria-current', 'page');
+    }
+    // Reuse expanded ancestors while navigating. A deep link may need the full path.
+    refresh.get(selected || home)?.();
+  };
+}
+
 function renderApp() {
   const navItem = (id, ico, label) => h('a', { href: '#/' + id, 'data-view': id }, h('span', { class: 'ico' }, ico), label);
   els.quota = h('div', { class: 'quota' });
@@ -440,7 +679,7 @@ function renderApp() {
   els.actions = h('div', { class: 'actions' },
     h('button', { class: 'btn', onclick: newMenu, title: 'Создать' }, '＋', h('span', { class: 'lbl' }, 'Создать')),
     h('button', { class: 'btn', onclick: () => els.dirInput.click(), title: 'Загрузить папку' }, '📂', h('span', { class: 'lbl' }, 'Папку')),
-    h('button', { class: 'btn primary', onclick: () => els.fileInput.click() }, '⬆', h('span', { class: 'lbl' }, 'Загрузить')),
+    uploadButton(),
     els.fileInput, els.dirInput);
   els.bellCount = h('span', { class: 'bell-count hidden' });
   els.bell = h('button', { class: 'icon-btn bell', title: 'Уведомления', onclick: e => openNotifications(e.currentTarget) }, '🔔', els.bellCount);
@@ -457,7 +696,8 @@ function renderApp() {
         els.crumbs, h('div',{class:'file-search'},els.scope,els.search), els.actions, els.bell),
       chatShare.banner(), els.content));
   $('#root').replaceChildren(els.app);
-  els.nav.addEventListener('click', () => els.app.classList.remove('menu-open'));
+  els.syncTree = folderTree($('[data-view="files"]', els.nav));
+  els.nav.addEventListener('click', e => { if (e.target.closest('a')) els.app.classList.remove('menu-open'); });
   setupDrop();
   setupKeys();
   renderQuota();
@@ -505,6 +745,7 @@ function renderQuota() {
 async function refreshUsage() { try { const d = await api('GET', '/api/me'); state.usage = d; renderQuota(); renderUnread(d.unread); } catch (_) {} }
 
 async function logout() {
+  window.mangoMotion.sync();
   chatShare.finish();
   const result = await api('POST', '/api/auth/oidc/logout').catch(() => null);
   if (result?.logout_url) { location.assign(result.logout_url); return; }
@@ -530,6 +771,7 @@ function route() {
   const parts = hpath.split('/');
   const view = parts[0] || 'files';
   state.view = view; state.selected.clear();
+  if (view !== 'files') els.syncTree(null, null);
   state.sharedBy = null;
   window.CloudWorkspace?.reset();
   const navKey = view === 'tag' ? 'tag-' + parts[1] : view === 'talk-external' ? 'talk' : view;
@@ -561,6 +803,7 @@ function route() {
   Promise.resolve().then(run).catch(e => {
     if (revision !== routeRevision) return;
     els.content.className = 'content';
+    els.syncTree(null, null);
     els.actions.classList.add('hidden');
     setCrumbs([{ label: 'Раздел недоступен' }]);
     els.content.replaceChildren(h('div', { class: 'empty', role: 'alert' },
@@ -586,6 +829,7 @@ async function viewFiles(parentId) {
   state.parent = parentId;
   const d = await api('GET', '/api/files' + (parentId ? '?parent=' + parentId : ''));
   if (revision !== routeRevision || state.view !== 'files' && state.view !== 'receive' || state.parent !== parentId) return;
+  els.syncTree(parentId, d);
   state.items = d.items; state.crumbs = d.breadcrumbs; state.canWrite = d.can_write; state.sharedBy = d.shared_by || null;
   if (state.sharedBy) {
     els.scope.value = 'shared';
@@ -814,7 +1058,7 @@ function fileRow(n, opts, list) {
   const star = h('button', { class: 'icon-btn star' + (n.favorite ? ' on' : ''), title: starLabel, 'aria-label': starLabel,
     onclick: e => { e.stopPropagation(); toggleFavorite(n); } }, n.favorite ? '★' : '☆');
   const tr = h('tr', {
-    class: state.selected.has(n.id) ? 'selected' : '', draggable: writable(n) ? 'true' : null,
+    'data-file-id': n.id, class: state.selected.has(n.id) ? 'selected' : '', draggable: writable(n) ? 'true' : null,
     onclick: e => {
       if (e.ctrlKey || e.metaKey) state.selected.has(n.id) ? state.selected.delete(n.id) : state.selected.add(n.id);
       else { state.selected.clear(); state.selected.add(n.id); }
@@ -931,13 +1175,40 @@ async function renameNode(n) {
   try { await api('PATCH', '/api/files/' + n.id, { name }); route(); } catch (e) { report(e); }
 }
 
+// Only animate confirmed deletions. Animate a batch together, without delaying
+// each server request or touching a different screen after navigation.
+async function animateRemoval(container, removed) {
+  if (!removed.size || !container.isConnected || !canAnimateFiles('delete') || !container.animate) return;
+  const soft = window.mangoMotion?.level === 'soft';
+  const animations = [];
+  for (const el of container.querySelectorAll('[data-file-id]')) {
+    if (!removed.has(el.dataset.fileId)) continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.bottom <= 0 || rect.top >= innerHeight) continue;
+    el.inert = true;
+    const effect = el.animate([
+      { opacity:1, transform:'none' },
+      { opacity:0, transform:soft ? 'none' : 'translateY(6px) scale(.94)' }
+    ], { duration:soft ? 110 : 200, easing:'ease-in', fill:'forwards' });
+    animations.push(effect.finished);
+  }
+  await Promise.allSettled(animations);
+}
+
 async function trashNodes(nodes) {
+  const revision = routeRevision;
   const text = nodes.length === 1 ? `«${nodes[0].name}» будет перемещён в корзину.` : `Объекты (${nodes.length}) будут перемещены в корзину.`;
-  if (!await confirmDialog('Удалить?', text)) return;
-  let ok = 0;
-  for (const n of nodes) { try { await api('DELETE', '/api/files/' + n.id); ok++; } catch (e) { report(e); } }
-  if (ok) toast(`В корзине: ${ok}`);
-  state.selected.clear(); route(); refreshUsage();
+  if (!await confirmDialog('Удалить?', text) || revision !== routeRevision) return;
+  const removed = new Set();
+  for (const n of nodes) {
+    try { await api('DELETE', '/api/files/' + n.id); removed.add(n.id); }
+    catch (e) { report(e); }
+  }
+  if (!removed.size) return;
+  if (revision === routeRevision) await animateRemoval(els.content, removed);
+  toast('В корзине: ' + removed.size);
+  if (revision === routeRevision) route();
+  refreshUsage();
 }
 
 function moveDialog(nodes, copy) {
@@ -1379,19 +1650,93 @@ function preview(n, list) {
 // ---------- загрузка файлов (с докачкой больших) ----------
 const uploads = { queue: [], active: 0, panel: null, list: null, total: 0, done: 0, failed: 0 };
 
+function uploadButton() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('aria-hidden', 'true');
+  const line = document.createElementNS(ns, 'rect');
+  for (const [key, value] of Object.entries({ width:'100%', height:'100%', rx:11, pathLength:100, 'stroke-dasharray':100 })) {
+    line.setAttribute(key, value);
+  }
+  svg.append(line);
+  els.uploadLine = line;
+  els.uploadPercent = h('span', { class:'upload-percent', 'aria-hidden':'true' });
+  els.uploadButton = h('button', { class:'btn primary upload-button', type:'button', 'aria-label':'Загрузить файлы',
+    onclick: () => els.fileInput.click() }, svg, h('span', { 'aria-hidden':'true' }, '⬆'),
+    h('span', { class:'lbl' }, 'Загрузить'), els.uploadPercent);
+  return els.uploadButton;
+}
+
+function canAnimateFiles(kind) {
+  return window.mangoMotion?.enabled?.(kind) !== false && !matchMedia('(prefers-reduced-motion: reduce)').matches && !document.documentElement.classList.contains('mfx-paused');
+}
+
+function setUploadFold(fold) {
+  uploads.panel.classList.toggle('minimized', fold);
+  uploads.list.inert = fold;
+  uploads.list.setAttribute('aria-hidden', String(fold));
+  uploads.toggle.setAttribute('aria-expanded', String(!fold));
+  uploads.toggle.setAttribute('aria-label', fold ? 'Показать загрузки' : 'Свернуть загрузки');
+}
+
+function closeUploads() {
+  const panel = uploads.panel;
+  if (!panel || uploads.done !== uploads.total) return;
+  clearTimeout(uploads.timer);
+  uploads.panel = uploads.list = uploads.title = uploads.toggle = uploads.close = uploads.meter = null;
+  uploads.total = uploads.done = uploads.failed = 0;
+  if (panel.contains(document.activeElement)) els.uploadButton.focus();
+  panel.inert = true;
+  panel.querySelector('.items').removeAttribute('id');
+  if (!canAnimateFiles('uploads') || !panel.animate) return panel.remove();
+  const soft = window.mangoMotion?.level === 'soft';
+  panel.animate([{ opacity:1 }, { opacity:0, transform:soft ? 'none' : 'translateY(16px)' }], { duration:soft ? 95 : 160, easing:'ease-in' })
+    .finished.catch(() => {}).then(() => panel.remove());
+}
+
+function openUploads() {
+  clearTimeout(uploads.timer);
+  if (uploads.total === uploads.done) {
+    uploads.bytes = uploads.sent = 0;
+    if (uploads.panel && !uploads.failed) {
+      uploads.list.replaceChildren();
+      uploads.total = uploads.done = 0;
+    }
+  }
+  if (!uploads.panel) {
+    uploads.list = h('div', { class:'items', id:'upload-items' });
+    uploads.title = h('span', { role:'status' });
+    uploads.toggle = h('button', { class:'icon-btn', 'aria-controls':'upload-items',
+      onclick: () => setUploadFold(!uploads.panel.classList.contains('minimized')) }, '⌃');
+    uploads.close = h('button', { class:'icon-btn', 'aria-label':'Закрыть загрузки', onclick: closeUploads }, '×');
+    uploads.meter = h('progress', { max:100, 'aria-label':'Передано данных' });
+    uploads.panel = h('section', { class:'uploads', 'aria-label':'Загрузки' },
+      h('header', null, uploads.title, uploads.toggle, uploads.close), uploads.meter,
+      h('div', { class:'upload-body' }, uploads.list));
+    document.body.append(uploads.panel);
+  }
+  setUploadFold(false);
+}
+
+function updateUploadMeter() {
+  // Count absolute offsets, so resuming or retransmitting a chunk cannot add it twice.
+  const running = uploads.done < uploads.total;
+  const percent = uploads.bytes ? Math.min(100, Math.floor(100 * uploads.sent / uploads.bytes)) : 0;
+  const text = percent + '%';
+  uploads.meter.title = fmtSize(uploads.sent) + ' из ' + fmtSize(uploads.bytes);
+  if (uploads.bytes) uploads.meter.value = percent;
+  else if (running) uploads.meter.removeAttribute('value');
+  else uploads.meter.value = uploads.failed ? 0 : 100;
+  els.uploadLine.style.strokeDashoffset = String(100 - percent);
+  els.uploadPercent.textContent = uploads.bytes ? text : '…';
+  els.uploadButton.classList.toggle('in-progress', running);
+  els.uploadButton.setAttribute('aria-label', running ? 'Загрузить ещё файлы. Передано ' + (uploads.bytes ? text : '0 Б') : 'Загрузить файлы');
+}
+
 function uploadFiles(entries, parent = state.parent) {
   if (!entries.length) return;
   if (state.view === 'files' && !state.canWrite) { toast('В эту папку нельзя загружать', true); return; }
-  if (!uploads.panel) {
-    uploads.list = h('div', { class: 'items' });
-    uploads.title = h('span');
-    uploads.panel = h('div', { class: 'uploads' }, h('header', null, uploads.title,
-      h('button', { class: 'icon-btn', 'aria-label': 'Свернуть или закрыть загрузки', onclick: () => {
-        if (uploads.active || uploads.queue.length) { uploads.panel.classList.toggle('minimized'); return; }
-        uploads.panel.remove(); uploads.panel = null; uploads.total = uploads.done = uploads.failed = 0;
-      } }, '×')), uploads.list);
-    document.body.append(uploads.panel);
-  }
+  openUploads();
   const max = state.usage ? state.usage.max_upload_bytes : 0;
   for (const e of entries) {
     const bar = h('div');
@@ -1400,13 +1745,17 @@ function uploadFiles(entries, parent = state.parent) {
     uploads.list.prepend(row);
     uploads.total++;
     if (max && e.file.size > max) { row.classList.add('fail'); pct.textContent = 'слишком большой'; uploads.done++; uploads.failed++; continue; }
-    uploads.queue.push({ ...e, parent, bar, pct, row });
+    uploads.bytes += e.file.size;
+    uploads.queue.push({ ...e, parent, bar, pct, row, loaded: 0 });
   }
   updateUploadTitle();
   pumpUploads();
 }
 
 function updateUploadTitle() {
+  updateUploadMeter();
+  uploads.close.hidden = uploads.done < uploads.total;
+  if (uploads.failed && uploads.done === uploads.total) setUploadFold(false);
   if (uploads.title) uploads.title.textContent = uploads.done < uploads.total
     ? `Обработано: ${uploads.done} из ${uploads.total}${uploads.failed ? ' · ошибок: ' + uploads.failed : ''}`
     : `Загружено: ${uploads.total - uploads.failed}${uploads.failed ? ' · ошибок: ' + uploads.failed : ''}`;
@@ -1417,14 +1766,11 @@ function pumpUploads() {
     const job = uploads.queue.shift();
     uploads.active++;
     const big = job.file.size > (state.usage?.chunk_size || 8 << 20) * 2;
-    (big ? uploadChunked(job) : uploadOne(job)).finally(() => {
+    (big ? uploadChunked(job) : uploadOne(job)).catch(e => finishJob(job, false, e.message)).finally(() => {
       uploads.active--; uploads.done++; updateUploadTitle();
       if (!uploads.queue.length && !uploads.active) {
         refreshUsage(); if (state.view === 'files') route();
-        const p = uploads.panel;
-        if (p && !p.querySelector('.up-item.fail')) setTimeout(() => {
-          if (uploads.panel === p && !uploads.active && !uploads.queue.length) { p.remove(); uploads.panel = null; uploads.total = uploads.done = uploads.failed = 0; }
-        }, 4000);
+        if (!uploads.failed) uploads.timer = setTimeout(closeUploads, 4000);
       }
       pumpUploads();
     });
@@ -1432,12 +1778,22 @@ function pumpUploads() {
 }
 
 function setProgress(job, done, total) {
-  const p = total ? Math.round(done / total * 100) : 100;
-  job.bar.style.width = p + '%'; job.pct.textContent = p + '%';
+  if (!total || !Number.isFinite(done)) return;
+  const loaded = Math.max(0, Math.min(job.file.size, done));
+  uploads.sent += loaded - job.loaded;
+  job.loaded = loaded;
+  const p = Math.floor(loaded / total * 100);
+  job.bar.style.width = p + '%';
+  job.pct.textContent = p === 100 ? 'Сохранение…' : p + '%';
+  updateUploadMeter();
 }
 function finishJob(job, ok, msg) {
-  if (!ok) uploads.failed++;
-  job.row.classList.add(ok ? 'done' : 'fail'); job.bar.style.width = '100%'; job.pct.textContent = ok ? '✓' : msg;
+  if (ok) {
+    setProgress(job, job.file.size, job.file.size);
+    job.bar.style.width = '100%';
+  } else uploads.failed++;
+  job.row.classList.add(ok ? 'done' : 'fail');
+  job.pct.textContent = ok ? '✓' : msg || 'Ошибка';
 }
 
 function uploadOne(job) {
@@ -1450,11 +1806,11 @@ function uploadOne(job) {
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
     xhr.upload.onprogress = e => { if (e.lengthComputable) setProgress(job, e.loaded, e.total); };
     xhr.onload = () => {
-      if (xhr.status < 300) finishJob(job, true);
+      if (xhr.status >= 200 && xhr.status < 300) finishJob(job, true);
       else { let m = 'ошибка'; try { m = JSON.parse(xhr.responseText).error; } catch (_) {} finishJob(job, false, m); }
       resolve();
     };
-    xhr.onerror = () => { finishJob(job, false, 'сеть'); resolve(); };
+    xhr.onabort = xhr.ontimeout = xhr.onerror = () => { finishJob(job, false, 'сеть'); resolve(); };
     xhr.send(job.file);
   });
 }
@@ -1484,7 +1840,7 @@ async function uploadChunked(job) {
   try { id = localStorage.getItem(key); } catch (_) {}
   try {
     if (id) {
-      try { const s = await api('GET', '/api/uploads/' + id); offset = s.received; job.pct.textContent = 'продолжаю…'; }
+      try { const s = await api('GET', '/api/uploads/' + id); offset = s.received; setProgress(job, offset, f.size); job.pct.textContent = 'продолжаю…'; }
       catch (_) { id = null; }
     }
     if (!id) {

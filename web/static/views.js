@@ -3,13 +3,18 @@
 
 // ---------- корзина ----------
 async function viewTrash() {
+  const revision = routeRevision;
   setCrumbs([{ label: 'Корзина' }]);
   const d = await api('GET', '/api/trash');
+  if (revision !== routeRevision) return;
   const head = h('div', { class: 'selbar', style: 'background:transparent;padding:0 0 10px' },
     h('span', { class: 'count hint', style: 'font-weight:400' }, `Объекты удаляются навсегда через ${d.retention_days} дн.`),
     d.items.length ? h('button', { class: 'btn danger', onclick: async () => {
       if (!await confirmDialog('Очистить корзину?', 'Все объекты будут удалены без возможности восстановления.', 'Очистить')) return;
-      try { await api('DELETE', '/api/trash'); toast('Корзина очищена'); viewTrash(); refreshUsage(); } catch (e) { report(e); }
+      try { await api('DELETE', '/api/trash'); toast('Корзина очищена');
+        if (head.isConnected) await animateRemoval(els.content, new Set(d.items.map(n => n.id)));
+        if (head.isConnected) viewTrash();
+        refreshUsage(); } catch (e) { report(e); }
     } }, 'Очистить корзину') : null);
   if (!d.items.length) {
     els.content.replaceChildren(h('div', { class: 'empty' }, h('div', { class: 'big' }, '🗑️'), 'Корзина пуста.'));
@@ -17,7 +22,7 @@ async function viewTrash() {
   }
   els.content.replaceChildren(head, h('table', { class: 'files' },
     h('thead', null, h('tr', null, h('th', null, 'Имя'), h('th', { class: 'c-size' }, 'Размер'), h('th', { class: 'c-date' }, 'Удалён'), h('th', { class: 'c-act' }))),
-    h('tbody', null, d.items.map(n => h('tr', null,
+    h('tbody', null, d.items.map(n => h('tr', { 'data-file-id':n.id },
       h('td', null, h('div', { class: 'fname', style: 'cursor:default' }, h('div', { class: 'ficon' + (n.is_dir ? ' dir' : '') }, iconFor(n)),
         h('div', { style: 'min-width:0' }, h('div', { class: 'nm' }, n.name), h('div', { class: 'sub' }, 'было в ' + n.orig_path)))),
       h('td', { class: 'c-size' }, n.is_dir ? '—' : fmtSize(n.size)),
@@ -26,7 +31,10 @@ async function viewTrash() {
         h('button', { class: 'btn', onclick: async () => { try { await api('POST', `/api/trash/${n.id}/restore`); toast('Восстановлено'); viewTrash(); } catch (e) { report(e); } } }, 'Восстановить'), ' ',
         h('button', { class: 'btn danger', onclick: async () => {
           if (!await confirmDialog('Удалить навсегда?', `«${n.name}» будет удалён без возможности восстановления.`)) return;
-          try { await api('DELETE', '/api/trash/' + n.id); viewTrash(); refreshUsage(); } catch (e) { report(e); }
+          try { await api('DELETE', '/api/trash/' + n.id);
+            if (head.isConnected) await animateRemoval(els.content, new Set([n.id]));
+            if (head.isConnected) viewTrash();
+            refreshUsage(); } catch (e) { report(e); }
         } }, 'Удалить')))))));
 }
 
@@ -104,6 +112,28 @@ async function galleryUpload() {
   await update();
 }
 
+// A preference changes the grid in place, keeping the current results and selection.
+function galleryDensity(wrap) {
+  const key = 'cb-gallery-size:' + state.me.id;
+  const group = h('div', { class:'gallery-size', role:'group', 'aria-label':'Размер фотографий' });
+  function select(size) {
+    wrap.dataset.size = size;
+    for (const btn of group.children) btn.setAttribute('aria-pressed', String(btn.value === size));
+  }
+  for (const [size, label, count] of [['small','Мелкие',4], ['medium','Средние',3], ['large','Крупные',2]]) {
+    const icon = h('span', { 'aria-hidden':'true', style:'grid-template-columns:repeat(' + count + ',1fr)' },
+      Array.from({ length: count * count }, () => h('i')));
+    group.append(h('button', { type:'button', title:label, value:size, 'aria-label':label, onclick:() => {
+      select(size);
+      try { localStorage.setItem(key, size); } catch {}
+    } }, icon));
+  }
+  let saved;
+  try { saved = localStorage.getItem(key); } catch {}
+  select(['small','large'].includes(saved) ? saved : 'medium');
+  return group;
+}
+
 async function viewGallery() {
   setCrumbs([{ label: 'Галерея' }]);
   els.content.classList.add('gallery-view');
@@ -111,7 +141,9 @@ async function viewGallery() {
   let done = false, loading = false;
   const wrap = h('div', { class: 'gallery' });
   const more = h('div', { class: 'hint', style: 'text-align:center;padding:20px' });
-  els.content.replaceChildren(h('button',{class:'btn primary',onclick:()=>galleryUpload().catch(report)},'Добавить фото или видео'),wrap, more);
+  els.content.replaceChildren(h('div', { class:'g-controls' },
+    h('button',{class:'btn primary',onclick:()=>galleryUpload().catch(report)},'Добавить фото или видео'),
+    galleryDensity(wrap)), wrap, more);
   let lastMonth = '', grid = null;
   const monthName = d => d.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' });
   const add = batch => {
@@ -125,7 +157,7 @@ async function viewGallery() {
       }
       const idx = items.length;
       items.push(n);
-      const tile = h('div', { class: 'g-tile', onclick: () => preview(items[idx], items) });
+      const tile = h('button', { class: 'g-tile', type:'button', title:n.name, 'aria-label':n.name, onclick: () => preview(items[idx], items) });
       if (hasThumb(n)) {
         const img = h('img', { loading: 'lazy', src: `/api/files/${n.id}/thumb?s=256`, alt: n.name });
         img.onerror = () => img.replaceWith(h('div', { class: 'g-ph' }, iconFor(n)));
@@ -546,6 +578,7 @@ async function viewSettings() {
           try { await api('POST', '/api/me/password', { old_password: oldPw.value, new_password: newPw.value }); oldPw.value = newPw.value = ''; toast('Пароль изменён, другие сеансы завершены'); }
           catch (e) { report(e); }
         } }, 'Сменить'))),
+    sec('Анимации', h('mango-motion-options', {open: ''})),
     sec('💾 Хранилище',
       h('div', null, 'Занято: ', fmtSize(u.used_bytes), u.quota_bytes > 0 ? ' из ' + fmtSize(u.quota_bytes) : ' (без ограничения)'),
       h('div', { class: 'hint' }, 'Учитываются все версии файлов и корзина. Максимальный размер файла: ' + fmtSize(u.max_upload_bytes) +
