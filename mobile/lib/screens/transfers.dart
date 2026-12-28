@@ -5,6 +5,8 @@ import '../api.dart';
 import '../upload_queue.dart';
 import '../transfer_policy.dart';
 import '../background.dart';
+import '../autoupload.dart';
+import '../manual_upload_scheduler.dart';
 
 class TransfersScreen extends StatefulWidget {
   final CloudBoxApi api;
@@ -60,7 +62,10 @@ class _TransfersScreenState extends State<TransfersScreen> {
     if (mounted) setState(() => policy = value);
     try {
       await BackgroundUpload.cancel();
-      await BackgroundUpload.schedule();
+      if (await AutoUpload.enabled()) await BackgroundUpload.schedule();
+      if (await queue?.hasPending ?? false) {
+        await ManualUploadScheduler.schedule(widget.api);
+      }
     } catch (_) {}
   }
 
@@ -100,15 +105,32 @@ class _TransfersScreenState extends State<TransfersScreen> {
               SwitchListTile(
                 title: const Text('Разрешить мобильную сеть'),
                 subtitle: const Text(
-                  'Включает роуминг. Может расходовать платный трафик. По умолчанию — только Wi-Fi.',
+                  'По умолчанию — только Wi-Fi. Роуминг разрешается отдельно.',
                 ),
                 value: policy.mobile,
                 onChanged: (v) => _save(
                   TransferPolicy(
                     mobile: v,
+                    roaming: policy.roaming,
                     mobileVideoLimitMb: policy.mobileVideoLimitMb,
                   ),
                 ),
+              ),
+              SwitchListTile(
+                title: const Text('Разрешить роуминг'),
+                subtitle: const Text(
+                  'Может расходовать платный трафик. При неизвестном типе сети без этого разрешения передача ждёт Wi-Fi.',
+                ),
+                value: policy.roaming,
+                onChanged: policy.mobile
+                    ? (v) => _save(
+                        TransferPolicy(
+                          mobile: policy.mobile,
+                          roaming: v,
+                          mobileVideoLimitMb: policy.mobileVideoLimitMb,
+                        ),
+                      )
+                    : null,
               ),
               ListTile(
                 title: const Text('Лимит видео в мобильной сети'),
@@ -124,6 +146,7 @@ class _TransfersScreenState extends State<TransfersScreen> {
                       _save(
                         TransferPolicy(
                           mobile: policy.mobile,
+                          roaming: policy.roaming,
                           mobileVideoLimitMb: v,
                         ),
                       );
@@ -134,7 +157,7 @@ class _TransfersScreenState extends State<TransfersScreen> {
               const Padding(
                 padding: EdgeInsets.all(16),
                 child: Text(
-                  'Задания сохраняются при закрытии приложения. Продолжите нужное задание после запуска. Пауза и отмена применяются после текущей части; уже подтверждённый сервером файл не удаляется. Заряд ниже 15% приостанавливает новые части.',
+                  'Android продолжает очередь в фоне, когда разрешают сеть, заряд и система. После прерывания используются прежняя сессия и подтверждённые части. Пауза сохраняется до вашего нажатия «Продолжить». Отмена не удаляет уже готовый файл. Заряд ниже 15% приостанавливает новые части.',
                 ),
               ),
               if (queue!.jobs.isEmpty)

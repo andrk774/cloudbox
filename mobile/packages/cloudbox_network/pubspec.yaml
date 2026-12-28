@@ -1,0 +1,15 @@
+name: cloudbox_network
+description: Android network policy snapshot for CloudBox foreground and background engines.
+version: 0.0.1
+publish_to: none
+environment:
+  sdk: ^3.13.5
+dependencies:
+  flutter:
+    sdk: flutter
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: ru.mangoecosystem.cloudbox.network
+        pluginClass: CloudBoxNetworkPlugin

@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
@@ -9,6 +9,8 @@ import 'api.dart';
 import 'offline.dart';
 import 'storage.dart';
 import 'transfer_policy.dart';
+import 'upload_journal.dart';
+import 'manual_upload_scheduler.dart';
 
 class UploadJob {
   final String id, name, path;
@@ -36,6 +38,7 @@ class UploadJob {
     'detail': detail,
     'session': session,
     'progress': progress,
+    'overrideNetwork': overrideNetwork,
   };
   factory UploadJob.fromJson(Map<String, dynamic> j) =>
       UploadJob(
@@ -49,21 +52,37 @@ class UploadJob {
         ..state = j['state']
         ..detail = j['detail']
         ..session = j['session']
-        ..progress = (j['progress'] as num).toDouble();
+        ..progress = (j['progress'] as num).toDouble()
+        ..overrideNetwork = (j['overrideNetwork'] == true);
+  void update(UploadJob next) {
+    state = next.state;
+    detail = next.detail;
+    session = next.session;
+    progress = next.progress;
+    overrideNetwork = next.overrideNetwork;
+  }
 }
 
-class _TransferStopped implements Exception {}
+class _TransferStopped implements Exception {
+  final String state, detail;
+  _TransferStopped([
+    this.state = 'queued',
+    this.detail = 'Передача продолжится в фоне',
+  ]);
+}
 
-/// Account-scoped journal. Only explicit retry resumes after process death.
-/// HTTP sessions are persisted before any chunk; no second session on an ambiguous result.
+/// One transactional journal shared by foreground and headless workers.
+/// Pauses, cancellation, session IDs and worker leases are never overwritten by a stale UI snapshot.
 class UploadQueue extends ChangeNotifier {
   final CloudBoxApi api;
   final File journal;
   final Future<bool> Function() accountCurrent;
   final Future<String?> Function(UploadJob) policyReason;
+  final Future<void> Function()? schedule;
   final jobs = <UploadJob>[];
-  Future<void> _writes = Future.value();
-  Future<void>? _active;
+  UploadJournal? _store;
+  Future<void>? _initializing, _active;
+  Timer? _poll;
   bool _closed = false;
   String? lastError;
   static final _instances = <String, Future<UploadQueue>>{};
@@ -72,33 +91,48 @@ class UploadQueue extends ChangeNotifier {
     this.journal, {
     required this.accountCurrent,
     required this.policyReason,
+    this.schedule,
   });
+  static Future<UploadQueue> _create(
+    CloudBoxApi api, {
+    bool foreground = true,
+  }) async {
+    final key = OfflineStore.accountKey(api.base.toString(), api.user);
+    final dir = await getApplicationSupportDirectory();
+    final queue = UploadQueue(
+      api,
+      File('${dir.path}/upload-queue/$key/jobs.json'),
+      accountCurrent: () async {
+        final a = await Storage.load();
+        return a != null &&
+            a.user == api.user &&
+            CloudBoxApi.normalizeServer(a.server) == api.base;
+      },
+      policyReason: (job) async => (await TransferPolicy.load()).currentReason(
+        size: job.size,
+        video: RegExp(
+          r'\.(mp4|mkv|mov|webm|avi)$',
+          caseSensitive: false,
+        ).hasMatch(job.name),
+        overrideNetwork: job.overrideNetwork,
+      ),
+      schedule: foreground ? () => ManualUploadScheduler.schedule(api) : null,
+    );
+    await queue.initialize();
+    if (foreground) {
+      queue._poll = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (queue.hasListeners) unawaited(queue.refresh().catchError((_) {}));
+      });
+      if (await queue._store!.hasPending) unawaited(queue._requestRun());
+    }
+    return queue;
+  }
+
+  static Future<UploadQueue> forWorker(CloudBoxApi api) =>
+      _create(api, foreground: false);
   static Future<UploadQueue> forAccount(CloudBoxApi api) async {
     final key = OfflineStore.accountKey(api.base.toString(), api.user);
-    final pending = _instances.putIfAbsent(key, () async {
-      final dir = await getApplicationSupportDirectory();
-      final queue = UploadQueue(
-        api,
-        File('${dir.path}/upload-queue/$key/jobs.json'),
-        accountCurrent: () async {
-          final account = await Storage.load();
-          return account != null &&
-              account.user == api.user &&
-              CloudBoxApi.normalizeServer(account.server) == api.base;
-        },
-        policyReason: (job) async =>
-            (await TransferPolicy.load()).currentReason(
-              size: job.size,
-              video: RegExp(
-                r'\.(mp4|mkv|mov|webm|avi)$',
-                caseSensitive: false,
-              ).hasMatch(job.name),
-              overrideNetwork: job.overrideNetwork,
-            ),
-      );
-      await queue.initialize();
-      return queue;
-    });
+    final pending = _instances.putIfAbsent(key, () => _create(api));
     try {
       return await pending;
     } catch (_) {
@@ -108,134 +142,155 @@ class UploadQueue extends ChangeNotifier {
   }
 
   Future<void> initialize() async {
-    if (await journal.exists()) {
-      for (final value in jsonDecode(await journal.readAsString()) as List) {
-        final job = UploadJob.fromJson(Map<String, dynamic>.from(value));
-        if (job.state == 'running' || job.state == 'queued') {
-          job.state = 'paused';
-          job.detail = 'Приложение было закрыто. Продолжите передачу.';
-        }
-        jobs.add(job);
-      }
+    final pending = _initializing ??= () async {
+      _store = await UploadJournal.open(journal);
+      await refresh();
+    }();
+    try {
+      await pending;
+    } catch (_) {
+      _initializing = null;
+      rethrow;
     }
   }
 
-  Future<void> _persist() {
-    if (_closed) return Future.value();
-    final data = jsonEncode(jobs.map((e) => e.toJson()).toList());
-    final next = _writes.catchError((_) {}).then((_) async {
-      await journal.parent.create(recursive: true);
-      final temporary = File('${journal.path}.part');
-      await temporary.writeAsString(data, flush: true);
-      await temporary.rename(journal.path);
-    });
-    _writes = next;
+  Future<void> refresh() async {
+    if (_closed || _store == null) return;
+    final rows = await _store!.list();
+    if (_closed) return;
+    final byId = {for (final j in jobs) j.id: j};
+    final restored = <UploadJob>[];
+    for (final row in rows) {
+      final next = UploadJob.fromJson(row), old = byId[row['id']];
+      if (old != null) {
+        old.update(next);
+        restored.add(old);
+      } else {
+        restored.add(next);
+      }
+    }
+    jobs
+      ..clear()
+      ..addAll(restored);
     notifyListeners();
-    return next;
+  }
+
+  Future<void> _requestRun() async {
+    if (_closed) return;
+    try {
+      await schedule?.call();
+    } catch (_) {
+      lastError = 'Фоновый запуск недоступен. Передача продолжится, пока приложение открыто.';
+      notifyListeners();
+    }
+    unawaited(run());
   }
 
   Future<void> enqueue(File file, String name, String? parent) async {
+    await initialize();
+    if (_closed) return;
     final stat = await file.stat();
     final job = UploadJob(
-      '${DateTime.now().microsecondsSinceEpoch}-${jobs.length}',
+      '${DateTime.now().microsecondsSinceEpoch}-${Random().nextInt(1 << 32)}',
       name,
       file.path,
       parent,
       stat.size,
       stat.modified.millisecondsSinceEpoch,
     );
-    jobs.add(job);
-    await _persist();
-    unawaited(run());
+    await _store!.add(job.toJson());
+    await refresh();
+    await _requestRun();
   }
 
   Future<void> pause(UploadJob job) async {
-    if (job.state == 'running' || job.state == 'queued') {
-      job.state = 'paused';
-      job.detail = 'Приостановлено пользователем';
-      await _persist();
-    }
+    await _store!.control(
+      job.id,
+      'paused',
+      detail: 'Приостановлено пользователем',
+    );
+    await refresh();
   }
 
   Future<void> cancel(UploadJob job) async {
-    job.state = 'cancelled';
-    job.detail = 'Отменено';
-    await _persist();
-    // The active writer checks the flag after the current chunk before completing.
-    await _active;
-    if (job.session.isNotEmpty && await accountCurrent()) {
+    await _store!.control(job.id, 'cancelled', detail: 'Отменено');
+    await refresh();
+    // Running workers see cancellation at their next checkpoint. Do not wait for
+    // network completion on the UI isolate; a periodic worker never claims it again.
+    if (_active == null && job.session.isNotEmpty && await accountCurrent()) {
       try {
         await api.cancelUpload(job.session);
       } catch (_) {
-        job.detail =
-            'Отменено локально; очистка серверной сессии не подтверждена';
-        await _persist();
+        /* Remains cancelled locally. */
       }
     }
   }
 
   Future<void> retry(UploadJob job, {bool overrideNetwork = false}) async {
-    if (!['paused', 'failed', 'waiting'].contains(job.state)) return;
-    await _active;
     if (_closed) return;
-    job.overrideNetwork = overrideNetwork;
-    job.state = 'queued';
-    job.detail = '';
-    await _persist();
-    unawaited(run());
+    await _store!.control(job.id, 'queued', overrideNetwork: overrideNetwork);
+    await refresh();
+    await _requestRun();
   }
 
-  Future<void> run() async {
+  Future<bool> get hasPending async =>
+      !_closed && _store != null && await _store!.hasPending;
+  Future<void> run({Duration budget = const Duration(minutes: 4)}) async {
+    await initialize();
     if (_active != null || _closed) return;
-    lastError = null;
     final done = Completer<void>();
     _active = done.future;
+    final owner =
+        '${DateTime.now().microsecondsSinceEpoch}-${Random().nextInt(1 << 32)}';
+    final deadline = DateTime.now().add(budget), visited = <String>{};
+    lastError = null;
     try {
-      for (final job in jobs.toList()) {
-        if (job.state != 'queued' || _closed) continue;
+      while (!_closed && DateTime.now().isBefore(deadline)) {
+        if (!await accountCurrent()) break;
+        final row = await _store!.claim(owner, except: visited);
+        if (row == null) break;
+        final job = UploadJob.fromJson(row);
+        visited.add(job.id);
+        await refresh();
+        var terminal = 'completed', detail = 'Загружено';
         try {
-          if (!await accountCurrent()) throw _TransferStopped();
-          final reason = await policyReason(job);
-          if (reason != null) {
-            job.state = 'waiting';
-            job.detail = reason;
-            await _persist();
-            continue;
+          Future<void> checkpoint() async {
+            if (_closed || !await accountCurrent()) {
+              throw _TransferStopped('paused', 'Аккаунт изменился');
+            }
+            if (!DateTime.now().isBefore(deadline)) throw _TransferStopped();
+            if (!await _store!.checkpoint(
+              job.id,
+              owner,
+              progress: job.progress,
+            )) {
+              throw _TransferStopped();
+            }
+            final why = await policyReason(job);
+            if (why != null) throw _TransferStopped('waiting', why);
           }
-          final file = File(job.path);
-          final stat = await file.stat();
+
+          await checkpoint();
+          final file = File(job.path), stat = await File(job.path).stat();
           if (stat.size != job.size ||
               stat.modified.millisecondsSinceEpoch != job.modified) {
             throw const FileSystemException(
               'Исходный файл изменился или недоступен',
             );
           }
-          job.state = 'running';
-          job.detail = '';
-          await _persist();
-          Future<void> checkpoint() async {
-            if (_closed || job.state != 'running' || !await accountCurrent()) {
-              throw _TransferStopped();
-            }
-            final reason = await policyReason(job);
-            if (reason != null) {
-              job.state = 'waiting';
-              job.detail = reason;
-              throw _TransferStopped();
-            }
-          }
-
           final source = await file.open();
           try {
             await api.upload(
               parent: job.parent,
               name: job.name,
               size: job.size,
-              forceResumable: job.size > 0,
+              forceResumable: true,
               resumeId: job.session.isEmpty ? null : job.session,
               onSession: (id) async {
                 job.session = id;
-                await _persist();
+                if (!await _store!.checkpoint(job.id, owner, session: id)) {
+                  throw _TransferStopped();
+                }
               },
               checkpoint: checkpoint,
               read: (offset, length) async {
@@ -245,66 +300,83 @@ class UploadQueue extends ChangeNotifier {
               },
               onProgress: (value) {
                 job.progress = value;
+                final local = jobs.where((j) => j.id == job.id).firstOrNull;
+                if (local != null) local.progress = value;
                 notifyListeners();
               },
             );
           } finally {
             await source.close();
           }
-          job.state = 'completed';
-          job.progress = 1;
-          job.detail = 'Загружено';
-        } on _TransferStopped {
-          if (job.state == 'running' || job.state == 'queued') {
-            job.state = 'paused';
-            job.detail = 'Аккаунт изменился или передача остановлена';
-          }
+        } on _TransferStopped catch (e) {
+          terminal = e.state;
+          detail = e.detail;
         } on ApiException catch (e) {
-          job.state = 'failed';
-          job.detail = e.status == 507
+          terminal = 'failed';
+          detail = e.status == 507
               ? 'Недостаточно места на сервере'
               : e.status == 404 && job.session.isNotEmpty
-              ? 'Сессия недоступна. Проверьте файл на сервере: повтор с новой сессией может создать дубликат.'
+              ? 'Сессия недоступна. Проверьте файл на сервере: новая сессия может создать дубликат.'
               : e.message;
         } catch (_) {
-          job.state = 'failed';
-          job.detail = 'Не удалось продолжить: проверьте сеть и доступ к исходному файлу';
+          terminal = 'failed';
+          detail = 'Не удалось продолжить: проверьте сеть и исходный файл';
         }
-        await _persist();
+        await _store!.release(
+          job.id,
+          owner,
+          terminal,
+          detail,
+          progress: terminal == 'completed' ? 1 : job.progress,
+        );
+        await refresh();
+        final actual = jobs.where((j) => j.id == job.id).firstOrNull;
+        if (actual?.state == 'cancelled' &&
+            job.session.isNotEmpty &&
+            await accountCurrent()) {
+          try {
+            await api.cancelUpload(job.session);
+          } catch (_) {}
+        }
       }
+      await refresh();
     } catch (_) {
-      // Do not send another chunk when the durable journal cannot be written.
       lastError = 'Не удалось сохранить очередь. Проверьте свободное место на устройстве.';
-      for (final job in jobs) {
-        if (job.state == 'queued' || job.state == 'running') {
-          job.state = 'paused';
-          job.detail = lastError!;
-        }
-      }
       notifyListeners();
     } finally {
       _active = null;
       done.complete();
-      if (!_closed &&
-          lastError == null &&
-          jobs.any((job) => job.state == 'queued')) {
-        unawaited(run());
-      }
     }
   }
 
+  Future<void> closeWorker() async {
+    _closed = true;
+    _poll?.cancel();
+    await _active;
+    await _store?.close();
+  }
+
   Future<void> closeForSignOut() async {
-    _closed = true; // Every active writer checks before another chunk/complete.
+    _closed = true;
+    _poll?.cancel();
     try {
-      await _writes;
-    } catch (_) {
-      // A full or unavailable journal must not prevent local sign-out.
-    } finally {
+      await _store?.clear();
+    } catch (_) {}
+    // The active request checks account/lease before another chunk; avoid waiting
+    // for a blocked socket on the sign-out path, close DB after writer finishes.
+    final active = _active;
+    if (active != null) {
+      unawaited(
+        active
+            .whenComplete(() async {
+              await _store?.close();
+            })
+            .catchError((_) {}),
+      );
+    } else {
       try {
-        if (await journal.exists()) await journal.delete();
-      } catch (_) {
-        // Credentials are already cleared; this account's journal stays isolated.
-      }
+        await _store?.close();
+      } catch (_) {}
     }
   }
 
@@ -313,14 +385,23 @@ class UploadQueue extends ChangeNotifier {
     final pending = _instances.remove(key);
     try {
       if (pending != null) await (await pending).closeForSignOut();
-    } catch (_) {
-      // Failed/corrupt initialization must not be cached or retried during logout.
-    } finally {
+    } catch (_) {}
+    try {
+      await ManualUploadScheduler.cancel(api);
+    } catch (_) {}
+    // Also clear a journal used only by a headless engine. Clearing rows revokes
+    // its lease atomically; the old worker cannot publish completion afterward.
+    try {
+      final dir = await getApplicationSupportDirectory();
+      final legacy = File('${dir.path}/upload-queue/$key/jobs.json');
+      if (await legacy.exists()) await legacy.delete();
+      if (!await File('${legacy.path}.db').exists()) return;
+      final store = await UploadJournal.open(legacy);
       try {
-        final dir = await getApplicationSupportDirectory();
-        final journal = File('${dir.path}/upload-queue/$key/jobs.json');
-        if (await journal.exists()) await journal.delete();
-      } catch (_) {}
-    }
+        await store.clear();
+      } finally {
+        await store.close();
+      }
+    } catch (_) {}
   }
 }

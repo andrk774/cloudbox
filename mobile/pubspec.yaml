@@ -53,6 +53,8 @@ dependencies:
   share_plus: 13.3.1
   connectivity_plus: 7.0.0
   battery_plus: 7.1.2
+  cloudbox_network:
+    path: packages/cloudbox_network
 
 dev_dependencies:
   flutter_test:
