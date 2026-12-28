@@ -174,6 +174,126 @@ const state = {
   selected: new Set(), sort: { key: 'name', dir: 1 },
 };
 
+// Only a user-selected public URL may leave CloudBox. No session credentials,
+// filenames, recipient data, link passwords or arbitrary return addresses.
+const chatShare = (() => {
+  const key = 'cloudbox.chatShare.v1';
+  const ttl = 30 * 60 * 1000;
+  const targets = {
+    socialnet: { name: 'SocialNet', origin: 'https://social.mangoecosystem.ru' },
+    messenger: { name: 'Mango Messenger', origin: 'https://messenger.mangoecosystem.ru' },
+  };
+  const hash = /^#\/chat-share\/(socialnet|messenger)\/([a-f0-9]{32})$/.exec(location.hash);
+  let request = null;
+  if (location.hash.startsWith('#/chat-share/')) {
+    history.replaceState(null, '', location.pathname);
+    if (hash) request = { target: hash[1], nonce: hash[2], until: Date.now() + ttl };
+    try {
+      if (request) sessionStorage.setItem(key, JSON.stringify(request));
+      else sessionStorage.removeItem(key);
+    } catch {}
+  } else {
+    try { request = JSON.parse(sessionStorage.getItem(key)); } catch {}
+  }
+
+  function valid() {
+    return request && (request.target === 'socialnet' || request.target === 'messenger') &&
+      typeof request.nonce === 'string' && /^[a-f0-9]{32}$/.test(request.nonce) &&
+      Number.isSafeInteger(request.until) && request.until > Date.now() && request.until <= Date.now() + ttl;
+  }
+  const target = valid() ? targets[request.target] : null;
+  let pending = false, expiryTimer;
+  function finish() {
+    request = null;
+    clearTimeout(expiryTimer);
+    try { sessionStorage.removeItem(key); } catch {}
+    document.body.classList.remove('chat-share-mode');
+    document.querySelectorAll('.chat-share-banner,.chat-share-action,.chat-share-hint').forEach(el => el.remove());
+  }
+  if (target) {
+    document.body.classList.add('chat-share-mode');
+    expiryTimer = setTimeout(() => {
+      finish();
+      toast('Время выбора истекло. Откройте CloudBox заново из нужного чата.', true);
+    }, request.until - Date.now());
+  } else if (request) finish();
+
+  function banner() {
+    if (!valid()) return null;
+    const close = 'Выйти из режима выбора для чата';
+    return h('section', { class: 'chat-share-banner', 'aria-label': 'Выбор для чата' },
+      h('div', null,
+        h('strong', null, 'Черновик в ' + target.name),
+        h('div', null, 'Нажмите 🔗 у файла или папки, затем «Вставить в чат». Можно загрузить новый файл.')),
+      h('a', { class: 'btn', href: '#/shares' }, 'Мои ссылки'),
+      h('button', { class: 'icon-btn', title: close, 'aria-label': close, onclick: finish }, '×'));
+  }
+  function activeLink(sh) {
+    return typeof sh.url === 'string' && /^https:\/\/cloud\.mangoecosystem\.ru\/s\/[A-Za-z0-9_-]{16,128}$/.test(sh.url) &&
+      (sh.expires_at == null || Date.parse(sh.expires_at) > Date.now());
+  }
+  function deliver(url) {
+    const { nonce } = request;
+    if (request.target === 'socialnet') {
+      // COOP isolates the SocialNet window. Its same-origin return page
+      // passes the fragment to the original tab over a private channel.
+      finish();
+      location.replace(target.origin + '/?cloudbox=return#' + nonce + '/' + url.split('/').pop());
+      return;
+    }
+    const chat = window.opener;
+    if (!chat || chat.closed) return Promise.resolve(false);
+    return new Promise(resolve => {
+      const done = ok => {
+        clearTimeout(timer);
+        removeEventListener('message', receive);
+        resolve(ok);
+      };
+      const receive = event => {
+        if (event.source !== chat || event.origin !== target.origin || !valid() ||
+            event.data?.type !== 'mango.cloudbox.accept.v1' || event.data.nonce !== nonce) return;
+        done(true);
+        finish();
+        window.close();
+      };
+      const timer = setTimeout(() => done(false), 3500);
+      addEventListener('message', receive);
+      try { chat.postMessage({ type: 'mango.cloudbox.share.v1', nonce, url }, target.origin); }
+      catch { done(false); }
+    });
+  }
+  function action(sh) {
+    if (!valid() || !activeLink(sh)) return null;
+    const status = h('span', { class: 'hint', role: 'status' });
+    const insert = async () => {
+      if (pending || !valid()) return;
+      pending = button.disabled = true;
+      status.textContent = 'Проверяем ссылку…';
+      try {
+        const links = await api('GET', '/api/shares?node=' + encodeURIComponent(sh.node_id));
+        if (!valid() || !button.isConnected) return;
+        if (!links.some(link => link.id === sh.id && link.url === sh.url && activeLink(link))) {
+          status.textContent = 'Ссылка больше не действует. Обновите список.';
+          return;
+        }
+        status.textContent = 'Возвращаемся в чат…';
+        if (await deliver(sh.url) === false) {
+          status.textContent = 'Чат не подтвердил вставку. Проверьте черновик. Если ссылки нет, нажмите «Копировать» и вставьте её вручную.';
+        }
+      } catch (e) { status.textContent = errorMessage(e); }
+      finally { pending = button.disabled = false; }
+    };
+    const button = h('button', { type: 'button', class: 'btn primary', onclick: insert,
+      title: 'Добавить ссылку в черновик ' + target.name }, 'Вставить в чат');
+    return h('div', { class: 'chat-share-action' }, button, status);
+  }
+  function hint() {
+    return valid() ? h('p', { class: 'chat-share-hint' },
+      'В черновик ' + target.name + ' попадёт только ссылка. Пароль передайте отдельно. Отправку вы подтвердите в чате.') : null;
+  }
+  return { valid, finish, banner, hint, action };
+})();
+
 // ---------- вход ----------
 async function boot() {
   registerSW();
@@ -335,7 +455,7 @@ function renderApp() {
       h('div', { class: 'topbar' },
         h('button', { class: 'icon-btn menu-toggle', 'aria-label': 'Открыть меню', onclick: () => els.app.classList.toggle('menu-open') }, '☰'),
         els.crumbs, h('div',{class:'file-search'},els.scope,els.search), els.actions, els.bell),
-      els.content));
+      chatShare.banner(), els.content));
   $('#root').replaceChildren(els.app);
   els.nav.addEventListener('click', () => els.app.classList.remove('menu-open'));
   setupDrop();
@@ -385,6 +505,7 @@ function renderQuota() {
 async function refreshUsage() { try { const d = await api('GET', '/api/me'); state.usage = d; renderQuota(); renderUnread(d.unread); } catch (_) {} }
 
 async function logout() {
+  chatShare.finish();
   const result = await api('POST', '/api/auth/oidc/logout').catch(() => null);
   if (result?.logout_url) { location.assign(result.logout_url); return; }
   location.hash = ''; location.reload();
@@ -865,6 +986,10 @@ function shareDialog(n) {
   const m = modal({ title: 'Поделиться «' + n.name + '»', wide: true, body });
   const load = async () => {
     const acc = await api('GET', `/api/files/${n.id}/access`);
+    if (n.e2e && chatShare.valid()) {
+      body.replaceChildren(h('p', null, 'Для объектов со сквозным шифрованием публичные ссылки недоступны.'));
+      return;
+    }
     if (!acc.owner) {
       body.replaceChildren(h('p', null, `Это ${n.is_dir ? 'папка' : 'файл'} пользователя `, h('b', null, acc.owner_name), '. ',
         acc.can_write ? 'У вас есть право изменять.' : 'У вас доступ только на просмотр.'),
@@ -909,7 +1034,7 @@ function shareDialog(n) {
     const pw = h('input', { type: 'text', placeholder: 'без пароля', autocomplete: 'off' });
     const exp = h('input', { type: 'datetime-local', 'aria-label':'Срок публичной ссылки' });
     const up = h('input', { type: 'checkbox' });
-    body.replaceChildren(
+    const direct = [
       !n.e2e && !n.is_dir ? h('div',{class:'connection-tools'},
         h('button',{class:'btn',onclick:()=>copyText(new URL('/#/file-id/' + n.id, location.origin).href)},'Копировать внутреннюю ссылку'),
         h('button',{class:'btn',onclick:()=>{m.close();Connections.sendFile(n).catch(report);}},'В Mango Messenger')) : null,
@@ -923,6 +1048,10 @@ function shareDialog(n) {
         acc.inherited.map(g=>h('p',{class:'hint'},Connections.grantLabel(g),
           h('a',{href:'#/files/'+g.node_id,onclick:m.close},' Открыть папку'))),
         h('p',{class:'hint'},'Эти права продолжат действовать, если закрыть прямой доступ.')) : null,
+    ];
+    const picker = chatShare.valid();
+    body.replaceChildren(
+      ...(picker ? [chatShare.hint()] : direct.filter(Boolean)),
       h('h4', { class: 'sect' }, '🔗 Публичные ссылки'),
       acc.links.length ? h('div', null, acc.links.map(sh => shareRow(sh, load))) : h('div', { class: 'hint' }, 'Ссылок нет.'),
       h('div', { class: 'card', style: 'padding:12px;margin:8px 0 0;max-width:none' },
@@ -942,7 +1071,8 @@ function shareDialog(n) {
             await api('POST', '/api/shares',request);
             await load(); drawList();
           } catch (e) { report(e); }
-        } }, 'Создать ссылку'))));
+        } }, 'Создать ссылку'))),
+      picker ? h('details', { style: 'margin-top:18px' }, h('summary', null, 'Другие способы доступа'), direct) : null);
   };
   load().catch(e => { report(e); m.close(); });
 }
@@ -962,7 +1092,8 @@ function shareRow(sh, reload) {
         if (!await confirmDialog('Удалить ссылку?', 'Ссылка перестанет работать. Уже скачанные копии и другие разрешения сохранятся.')) return;
         try { await api('DELETE', '/api/shares/' + sh.id); await reload(); } catch (e) { report(e); }
       } }, 'Удалить')),
-    h('div', { class: 'sub' }, meta));
+    h('div', { class: 'sub' }, meta),
+    chatShare.action(sh));
 }
 
 function qrSVG(text, cell = 5) {

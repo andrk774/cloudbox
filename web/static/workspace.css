@@ -18,3 +18,31 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{ou
   .cw-main .files .c-act { width: 78px; }
   .cw-main .files .c-act .star { display: inline-block; font-size: 19px; margin-right: 4px; }
 }
+
+/* Share picker opened by a chat. Keep the controls inside the file workspace. */
+.chat-share-banner, .chat-share-action { display:flex; gap:12px; align-items:center; }
+.chat-share-banner { background:var(--sel); color:var(--text); padding:12px 20px; line-height:1.45; font-size:13px; }
+.chat-share-banner strong { display:block; font-size:15px; }
+.chat-share-banner > div { flex:1; }
+.chat-share-action { flex-wrap:wrap; }
+.chat-share-action .hint { flex:1 1 175px; }
+.chat-share-action .hint:empty { display:none; }
+.chat-share-hint { background:var(--sel); color:var(--text); line-height:1.5; padding:12px; border-radius:12px; }
+.chat-share-mode .cw-main .files .c-act { width:100px; }
+.chat-share-mode .cw-main .files .c-act .star { display:none; }
+.chat-share-mode .cw-main .files .c-act button[title="Поделиться"] {
+  display:inline-flex; background:var(--sel); font-size:16px; min-width:38px; min-height:38px; margin-right:6px;
+}
+.chat-share-mode .linkbox { flex-wrap:wrap; }
+.chat-share-mode .linkbox input { min-width:0; flex:1 1 220px; }
+.chat-share-mode .modal.wide { min-width:0; max-width:min(720px, calc(100vw - 32px)); }
+@media (max-width:700px) {
+  .chat-share-banner { display:grid; grid-template-columns:1fr auto; gap:4px 10px; padding:10px 14px; }
+  .chat-share-banner > div { grid-column:1; }
+  .chat-share-mode .topbar .actions .btn.primary .lbl { display:inline; font-size:13px; }
+  .chat-share-banner .icon-btn { grid-column:2; grid-row:1; align-self:start; }
+  .chat-share-banner a.btn { background:none; padding:0; border:0; box-shadow:none; min-height:32px; justify-self:start; color:var(--accent); }
+  .chat-share-mode .cw-main .files .c-act { width:82px; }
+  .chat-share-mode .linkbox input { flex-basis:100%; }
+  .chat-share-mode .linkbox .btn { padding:6px 9px; }
+}
