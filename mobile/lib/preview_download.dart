@@ -13,6 +13,7 @@ Future<void> openDownloadedPreview({
   required Directory directory,
   required Future<bool> Function() accountIsCurrent,
   required Future<void> Function(String path) open,
+  void Function(double)? onProgress,
 }) async {
   final key = sha256.convert(utf8.encode(node.id)).toString();
   final ext =
@@ -40,6 +41,7 @@ Future<void> openDownloadedPreview({
           );
         }
         await sink.writeFrom(chunk);
+        onProgress?.call(node.size == 0 ? 1 : size / node.size);
       }
     } finally {
       await sink.close();

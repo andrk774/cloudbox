@@ -49,6 +49,10 @@ dependencies:
   firebase_messaging: ^17.1.0
   flutter_web_auth_2: ^6.1.0
   archive: 4.7.1
+  pdfrx: 2.13.1
+  share_plus: 13.3.1
+  connectivity_plus: 7.0.0
+  battery_plus: 7.1.2
 
 dev_dependencies:
   flutter_test:
