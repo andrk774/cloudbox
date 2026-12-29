@@ -185,6 +185,11 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/shares", s.need(s.listShares))
 	h("POST /api/shares", s.need(s.createShare))
 	h("DELETE /api/shares/{id}", s.need(s.deleteShare))
+	h("POST /api/shares/{id}/rotate", s.need(s.rotateLink))
+	h("POST /api/shares/{id}/shorten", s.need(s.shortenLink))
+	h("GET /api/shares/{id}/review", s.need(s.reviewLinks))
+	h("POST /api/shares/{id}/revoke-tree", s.need(s.revokeLinks))
+	h("POST /api/shares/{id}/move-review", s.need(s.reviewMove))
 	h("GET /api/directory", s.need(s.directory))
 
 	// --- журнал и уведомления
@@ -430,7 +435,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		d := time.Since(start)
 		metrics.Observe(route, r.Method, sw.code, d)
 		if route != "static" || sw.code >= 400 {
-			attrs := []any{"method", r.Method, "path", r.URL.Path, "status", sw.code, "ms", d.Milliseconds(), "ip", clientIP(r)}
+			attrs := []any{"method", r.Method, "path", requestLogPath(r.URL.Path), "status", sw.code, "ms", d.Milliseconds(), "ip", clientIP(r)}
 			if u := userFrom(r); u != nil {
 				attrs = append(attrs, "user", u.Username)
 			}

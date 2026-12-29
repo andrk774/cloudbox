@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/andrk774/cloudbox/internal/secure"
 )
 
 type Share struct {
+	UploadOnly   bool       `json:"upload_only,omitempty"`
 	ID           string     `json:"id"`
 	Token        string     `json:"token"`
 	NodeID       string     `json:"node_id"`
@@ -37,6 +39,11 @@ func scanShare(sc scanner) (*Share, error) {
 	}
 	if exp.Valid {
 		sh.ExpiresAt = &exp.Time
+	}
+	// A split deployment sends owner metadata through the companion service.
+	if strings.HasPrefix(sh.Token, uploadOnlyMarker) {
+		sh.Token = strings.TrimPrefix(sh.Token, uploadOnlyMarker)
+		sh.UploadOnly = true
 	}
 	sh.HasPassword = sh.PasswordHash != ""
 	return &sh, nil
@@ -137,7 +144,7 @@ func (s *Service) ShareByToken(ctx context.Context, token string) (*Share, error
 	if err != nil {
 		return nil, err
 	}
-	if sh.ExpiresAt != nil && !time.Now().Before(*sh.ExpiresAt) {
+	if sh.UploadOnly || (sh.ExpiresAt != nil && !time.Now().Before(*sh.ExpiresAt)) {
 		return nil, ErrNotFound
 	}
 	return sh, nil
@@ -166,9 +173,9 @@ func (s *Service) checkGuestUpload(ctx context.Context, tx *sql.Tx, uid int64, p
 	var ok bool
 	err = tx.QueryRowContext(ctx, `SELECT TRUE FROM shares
       WHERE id=$1 AND owner_id=$2 AND node_id=$3 AND allow_upload
-        AND COALESCE(password_hash,'')=$4
+        AND COALESCE(password_hash,'')=$4 AND token=$5
         AND (expires_at IS NULL OR expires_at>clock_timestamp()) FOR SHARE`,
-		sh.ID, uid, sh.NodeID, sh.PasswordHash).Scan(&ok)
+		sh.ID, uid, sh.NodeID, sh.PasswordHash, storedLinkToken(sh.Token)).Scan(&ok)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrForbidden
 	}

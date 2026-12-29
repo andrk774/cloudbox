@@ -1235,11 +1235,30 @@ function moveDialog(nodes, copy) {
     buttons: [{ label: 'Отмена' }, {
       label: copy ? 'Копировать сюда' : 'Переместить сюда', primary: true,
       onClick: async () => {
+        const destination = cur;
+        // Preview every selected item before moving the first. Cancellation must
+        // not leave a partially moved batch or reveal names of group members.
+        if (!copy && destination) {
+          for (const n of nodes) {
+            const review = await api('POST', '/api/shares/' + encodeURIComponent(n.id) + '/move-review', {parent:destination});
+            if (!where.isConnected || destination !== cur) return false;
+            if (review.restricted || review.new_recipients || review.new_links) {
+              const detail = review.restricted
+                ? 'Доступ может измениться. Список получателей доступен только владельцу.'
+                : 'Новых получателей — ' + review.new_recipients + '. Дополнительных публичных ссылок — ' + review.new_links +
+                  '. Число гостей по ссылкам неизвестно.';
+              if (!await confirmDialog('Проверить доступ перед переносом',
+                  '«' + n.name + '» → ' + curCrumbs.map(c => c.name).join('/') + '\n' + detail,
+                  'Переместить', false)) return false;
+            }
+          }
+          if (!where.isConnected || destination !== cur) return false;
+        }
         let ok = 0;
         for (const n of nodes) {
           try {
-            if (copy) await api('POST', `/api/files/${n.id}/copy`, { parent: cur });
-            else await api('PATCH', '/api/files/' + n.id, { parent: cur });
+            if (copy) await api('POST', `/api/files/${n.id}/copy`, { parent: destination });
+            else await api('PATCH', '/api/files/' + n.id, { parent: destination });
             ok++;
           } catch (e) { report(e); }
         }
@@ -1328,6 +1347,7 @@ function shareDialog(n) {
       ...(picker ? [chatShare.hint()] : direct.filter(Boolean)),
       h('h4', { class: 'sect' }, '🔗 Публичные ссылки'),
       acc.links.length ? h('div', null, acc.links.map(sh => shareRow(sh, load))) : h('div', { class: 'hint' }, 'Ссылок нет.'),
+      n.is_dir ? folderLinkReview(n, load) : null,
       h('div', { class: 'card', style: 'padding:12px;margin:8px 0 0;max-width:none' },
         h('div', { class: 'row' },
           h('div', null, h('label', null, 'Пароль'), pw),
@@ -1351,22 +1371,94 @@ function shareDialog(n) {
   load().catch(e => { report(e); m.close(); });
 }
 
+// Public capabilities have independent lifetimes. Never create a second URL as
+// a fallback if an atomic change failed or this tab holds an old token.
+function linkSettings(sh, reload) {
+  if (sh.expires_at && !(Date.parse(sh.expires_at) > Date.now())) {
+    return h('strong', { class:'hint' }, 'Срок ссылки истёк');
+  }
+  const token = sh.token || sh.url.split('/').pop();
+  const endpoint = '/api/shares/' + encodeURIComponent(sh.id);
+  const editor = h('input', { type:'datetime-local', 'aria-label':'Новый срок ссылки',
+    required:true, style:'width:100%;max-width:18rem;min-width:0;box-sizing:border-box' });
+  const submit = h('button', { type:'submit', class:'btn primary' }, 'Сохранить срок');
+  const form = h('form', { style:'display:flex;flex-wrap:wrap;gap:8px;margin:10px 0', onsubmit:async event => {
+    event.preventDefault();
+    const date = new Date(editor.value);
+    if (!(date.getTime() > Date.now()) || (sh.expires_at && date >= new Date(sh.expires_at))) {
+      toast('Выберите будущую дату раньше действующего срока.', true);
+      return;
+    }
+    await update(submit, 'shorten', {token, expires_at:date.toISOString()}, 'Срок изменён. Адрес остался прежним.');
+  } }, editor, submit);
+  const rotate = h('button', { type:'button', class:'btn', onclick:async () => {
+    if (!await confirmDialog('Заменить адрес?', 'Старый адрес и QR-код перестанут работать. Новый адрес сохранит права, пароль и срок действия. Скачанные копии останутся у получателей.', 'Заменить')) return;
+    await update(rotate, 'rotate', {token}, 'Адрес заменён. Скопируйте новую ссылку для получателей.');
+  } }, 'Заменить адрес');
+  async function update(control, action, payload, message) {
+    if (control.disabled) return;
+    submit.disabled = rotate.disabled = true;
+    try {
+      await api('POST', endpoint + '/' + action, payload);
+      toast(message);
+      await reload();
+    } catch (error) {
+      if (error.status === 404) {
+        toast('Ссылка изменилась или больше не действует. Список будет обновлён.', true);
+        await reload().catch(report);
+      } else report(error);
+    } finally { submit.disabled = rotate.disabled = false; }
+  }
+  return h('details', { style:'margin-top:6px;min-width:0' },
+    h('summary', { style:'cursor:pointer' }, sh.expires_at ? 'Срок и замена адреса' : 'Нет срока действия · указать дату'),
+    h('p', {class:'hint'}, sh.expires_at ? 'Срок можно только сократить. Время местное.' : 'Укажите дату и местное время закрытия доступа.'),
+    form, rotate);
+}
+
+function folderLinkReview(n, reload) {
+  const endpoint = '/api/shares/' + encodeURIComponent(n.id);
+  const review = h('button', { type:'button', class:'btn', style:'max-width:100%;height:auto;white-space:normal',
+    onclick:async () => {
+      if (review.disabled) return;
+      review.disabled = true;
+      try {
+        const snapshot = await api('GET', endpoint + '/review');
+        if (!review.isConnected) return;
+        if (!snapshot.count) { toast('В этой папке и внутри неё нет действующих ссылок.'); return; }
+        if (!await confirmDialog('Закрыть публичные ссылки?',
+          '«' + n.name + '» и всё её содержимое.\nДействующих ссылок и запросов файлов — ' + snapshot.count +
+          '.\nПерсональные разрешения, доступ через родительские папки и скачанные копии сохранятся.',
+          'Закрыть ссылки')) return;
+        const result = await api('POST', endpoint + '/revoke-tree', {version:snapshot.version});
+        toast('Закрыто ссылок — ' + result.count);
+        await reload();
+      } catch (error) {
+        report(error);
+        if (error.status === 409) await reload().catch(report);
+      } finally { review.disabled = false; }
+    }
+  }, 'Проверить ссылки в папке и вложениях');
+  return h('div', {style:'margin:12px 0'}, review);
+}
+
 function shareRow(sh, reload) {
+  const expired = !!sh.expires_at && !(Date.parse(sh.expires_at) > Date.now());
   const inp = h('input', { type: 'text', readonly: true, value: sh.url });
   const meta = [sh.has_password ? '🔒 с паролем' : 'без пароля',
     sh.expires_at ? 'до ' + fmtDate(sh.expires_at) : 'бессрочно',
-    sh.allow_upload ? 'загрузка разрешена' : null,
+    sh.upload_only ? 'только приём' : sh.allow_upload ? 'загрузка разрешена' : null,
     'скачиваний: ' + sh.downloads].filter(Boolean).join(' · ');
   return h('div', { class: 'list-row', style: 'flex-direction:column;align-items:stretch' },
     reload.showName ? h('div', null, (sh.is_dir ? '📁 ' : '📄 ') + sh.node_name) : null,
     h('div', { class: 'linkbox' }, inp,
-      h('button', { class: 'btn', onclick: () => copyText(sh.url) }, 'Копировать'),
-      h('button', { class: 'btn', title: 'QR-код', onclick: () => qrDialog(sh.url) }, '▦'),
+      h('button', { class: 'btn', disabled:expired, onclick: () => copyText(sh.url) }, 'Копировать'),
+      h('button', { class: 'btn', disabled:expired, title: 'QR-код', onclick: () => qrDialog(sh.url) }, '▦'),
       h('button', { class: 'btn danger', onclick: async () => {
         if (!await confirmDialog('Удалить ссылку?', 'Ссылка перестанет работать. Уже скачанные копии и другие разрешения сохранятся.')) return;
         try { await api('DELETE', '/api/shares/' + sh.id); await reload(); } catch (e) { report(e); }
       } }, 'Удалить')),
     h('div', { class: 'sub' }, meta),
+    linkSettings(sh, reload),
     chatShare.action(sh));
 }
 

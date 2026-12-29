@@ -168,3 +168,80 @@ test('Private folder link keeps the audience unchanged, public expiry needs a fu
   await page.getByText('Укажите будущую дату окончания.', {exact:true}).waitFor();
   assert.deepEqual(state.writes, []);
 });
+
+test('Link controls support legacy deadlines, rotation and explicit subtree review', async t => {
+  const { page } = await fixture(t, 390);
+  const active = { ...share, token };
+  const calls = [];
+  await page.route('**/api/files/folder-1/access', route =>
+    route.fulfill({ json: { owner:true, links:[active], user_shares:[] } }));
+  await page.route('**/api/shares/*/*', route => {
+    const req = route.request();
+    const task = new URL(req.url()).pathname.split('/').pop();
+    const body = req.method() === 'POST' ? req.postDataJSON() : null;
+    calls.push({task, body});
+    if (task === 'review') return route.fulfill({json:{count:3,version:'v1'}});
+    if (task === 'rotate') {
+      active.token = 'changed-token-012';
+      active.url = cloud + '/s/' + active.token;
+    }
+    if (task === 'shorten') active.expires_at = body.expires_at;
+    if (task === 'revoke-tree') active.expires_at = '2000-01-01T00:00:00Z';
+    return route.fulfill({json:{count:3}});
+  });
+  await page.goto(cloud + '/#/files');
+  await page.locator('button[title="Ещё"]').click();
+  await page.locator('.ctx').getByText('Поделиться').click();
+  const click = name => page.getByRole('button', {name,exact:true}).click();
+  await page.getByText('Нет срока действия · указать дату').click();
+  await page.getByLabel('Новый срок ссылки').fill('2099-12-20T10:00');
+  assert.ok(await page.locator('.modal .body').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await click('Сохранить срок');
+  await page.getByText('Срок и замена адреса').click();
+  assert.equal(calls[0].body.token, token);
+  await click('Заменить адрес');
+  await click('Заменить');
+  await page.locator('.linkbox input[value*="changed-token"]').waitFor();
+  assert.equal(calls[1].body.token, token);
+  const tree = 'Проверить ссылки в папке и вложениях';
+  await click(tree);
+  await page.getByText(/Действующих ссылок и запросов файлов — 3/).waitFor();
+  await click('Отмена');
+  assert.deepEqual(calls.map(c => c.task), ['shorten','rotate','review']);
+  await click(tree);
+  await click('Закрыть ссылки');
+  await page.getByText('Срок ссылки истёк').waitFor();
+  assert.equal(calls.at(-1).body.version, 'v1');
+  assert.ok(await page.getByRole('button', {name:'Копировать',exact:true}).isDisabled());
+});
+
+test('Cancelling a move that changes the audience sends no change to the server', async t => {
+  const { page } = await fixture(t, 390);
+  const actions = [];
+  const team = { id:'team', name:'Команда', is_dir:true };
+  await page.route('**/api/files*', route => {
+    const nested = route.request().url().includes('parent=team');
+    return route.fulfill({json:{items:nested?[]:[item,team], breadcrumbs:nested?[team]:[], can_write:true}});
+  });
+  await page.route('**/api/shares/*/move-review', route => {
+    actions.push(route.request().postDataJSON());
+    return route.fulfill({json:{new_recipients:2,new_links:1}});
+  });
+  await page.route('**/api/files/folder-1', route => {
+    actions.push(route.request().method());
+    return route.fulfill({json:item});
+  });
+  await page.goto(cloud + '/#/files');
+  await page.locator('[data-file-id=folder-1] button[title="Ещё"]').first().click();
+  await page.locator('.ctx').getByText('Переместить').click();
+  await page.locator('.modal .picker').getByText(/Команда/).click();
+  await page.getByText('Куда: /Команда').waitFor();
+  await page.getByRole('button',{name:'Переместить сюда'}).click();
+  const warning = page.locator('.modal').filter({hasText:'Новых получателей — 2'});
+  await warning.getByRole('button',{name:'Отмена'}).click();
+  assert.deepEqual(actions, [{parent:'team'}]);
+  await page.getByRole('button',{name:'Переместить сюда'}).click();
+  await warning.getByRole('button',{name:'Переместить',exact:true}).click();
+  await page.getByText('Перемещено: 1',{exact:true}).waitFor();
+  assert.deepEqual(actions, [{parent:'team'}, {parent:'team'}, 'PATCH']);
+});
