@@ -69,6 +69,8 @@ func TestScanVerdictsAndExactBytes(t *testing.T) {
 		{"unscannable", "stream: Heuristics.Encrypted.Zip FOUND\x00", ErrRejected},
 		{"limit", "INSTREAM size limit exceeded. ERROR\x00", ErrUnavailable},
 		{"truncated", "stream: OK", ErrUnavailable},
+		{"extra-frame", "stream: OK\x00stream: ERROR\x00", ErrUnavailable},
+		{"trailing-data", "stream: OK\x00garbage", ErrUnavailable},
 		{"garbage", "something: OK\x00", ErrUnavailable},
 		{"oversized", strings.Repeat("x", 5000) + "\x00", ErrUnavailable},
 	} {

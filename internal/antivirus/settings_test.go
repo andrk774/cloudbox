@@ -58,3 +58,35 @@ func TestPolicyScope(t *testing.T) {
 		t.Fatal("shared operator override not applied")
 	}
 }
+
+func TestSharedSettingsRemainPrivateAndReportInvalidConfig(t *testing.T) {
+	t.Setenv("MANGO_ANTIVIRUS_MODE", "required")
+	t.Setenv("MANGO_ANTIVIRUS_ADDR", "shared.invalid:3310")
+	t.Setenv("MANGO_ANTIVIRUS_TARGETS", "local.invalid:3310")
+	t.Setenv("MANGO_ANTIVIRUS_SCOPE", "  SHARED ")
+	p := NewPolicy(t.TempDir(), false)
+	if in := p.Info(); !in.Shared || in.Invalid || in.Target != "" || len(in.Targets) != 0 {
+		t.Errorf("expected hidden shared policy, got %+v", in)
+	}
+	t.Setenv("MANGO_ANTIVIRUS_ADDR", "missing-port.invalid")
+	p = NewPolicy(t.TempDir(), true)
+	if in := p.Info(); !in.Invalid || in.Target != "" || len(in.Targets) != 0 {
+		t.Errorf("shared health does not match client, got %+v", in)
+	}
+	if _, err := p.Client(); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("invalid target accepted: %v", err)
+	}
+}
+
+func TestRejectedProbeDoesNotPersist(t *testing.T) {
+	t.Setenv("MANGO_ANTIVIRUS_MODE", "required")
+	t.Setenv("MANGO_ANTIVIRUS_SCOPE", "")
+	t.Setenv("MANGO_ANTIVIRUS_ADDR", "127.0.0.1:3310")
+	addr, _ := daemon(t, "stream: OK\x00unexpected", false)
+	t.Setenv("MANGO_ANTIVIRUS_TARGETS", addr)
+	p := NewPolicy(t.TempDir(), false)
+	err := p.Apply(context.Background(), Selection{addr, 60}, true)
+	if !errors.Is(err, ErrUnavailable) || p.Info().Target != "127.0.0.1:3310" {
+		t.Fatalf("invalid probe replaced previous settings: %v", err)
+	}
+}

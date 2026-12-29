@@ -1,22 +1,27 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
-	"github.com/andrk774/cloudbox/internal/antivirus"
+	"io"
 	"net/http"
+
+	"github.com/andrk774/cloudbox/internal/antivirus"
 )
 
 func (s *Server) antivirusSettings(w http.ResponseWriter, r *http.Request) {
 	cfg := s.Cfg
 	p := antivirus.NewPolicy(cfg.DataDir, cfg.AuthMode == "ecosystem" || cfg.MangoIssuer != "")
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Method != http.MethodGet {
-		var input antivirus.Selection
-		if readJSON(r, &input) != nil {
+	if r.Method == http.MethodPut || r.Method == http.MethodPost {
+		var input *antivirus.Selection
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&input) != nil || input == nil || dec.Decode(new(json.RawMessage)) != io.EOF {
 			writeErr(w, 422, "Проверьте настройки антивируса")
 			return
 		}
-		if err := p.Apply(r.Context(), input, r.Method == http.MethodPut); err != nil {
+		if err := p.Apply(r.Context(), *input, r.Method == http.MethodPut); err != nil {
 			code, message := 503, "Не удалось проверить файл через ClamAV. Настройки не изменены."
 			switch {
 			case errors.Is(err, antivirus.ErrSettings):

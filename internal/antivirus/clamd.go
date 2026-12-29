@@ -134,11 +134,14 @@ func (c Client) Scan(ctx context.Context, r io.Reader, size int64) error {
 	if err = out.Flush(); err != nil {
 		return ErrUnavailable
 	}
-	// Do not accept partial replies, trailing garbage or an unbounded response.
-	response, err := bufio.NewReader(io.LimitReader(conn, 4097)).ReadString(0)
-	if err != nil || len(response) > 4096 {
+	// INSTREAM outside IDSESSION is a single command. clamd closes after its
+	// verdict. Read through EOF under the existing deadline so that a valid
+	// prefix followed by a second frame or garbage cannot authorise an upload.
+	reply, err := io.ReadAll(io.LimitReader(conn, 4097))
+	if err != nil || len(reply) > 4096 || ctx.Err() != nil {
 		return ErrUnavailable
 	}
+	response := string(reply)
 	if response == "stream: OK\x00" {
 		return nil
 	}

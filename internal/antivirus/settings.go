@@ -43,7 +43,7 @@ func Configure(directory string, connected bool) {
 }
 
 func NewPolicy(directory string, connected bool) Policy {
-	shared := connected || os.Getenv("MANGO_ANTIVIRUS_SCOPE") == "shared"
+	shared := connected || strings.EqualFold(strings.TrimSpace(os.Getenv("MANGO_ANTIVIRUS_SCOPE")), "shared")
 	first := strings.TrimSpace(os.Getenv("MANGO_ANTIVIRUS_ADDR"))
 	if first == "" {
 		if shared {
@@ -76,6 +76,8 @@ func (p Policy) valid(s Selection) bool {
 func (p Policy) Info() Info {
 	in := Info{Shared: p.Shared, Disabled: os.Getenv("MANGO_ANTIVIRUS_MODE") == "disabled"}
 	if p.Shared {
+		// Report an unusable operator setting without exposing the address.
+		in.Invalid = !p.valid(Selection{p.targets[0], 45})
 		return in
 	}
 	in.Targets = slices.Clone(p.targets)
@@ -126,6 +128,9 @@ func (p Policy) Apply(ctx context.Context, s Selection, save bool) error {
 		s = Selection{p.targets[0], 45}
 	}
 	if !p.valid(s) {
+		if p.Shared {
+			return ErrUnavailable
+		}
 		return ErrSettings
 	}
 	if os.Getenv("MANGO_ANTIVIRUS_MODE") == "disabled" {
@@ -165,6 +170,9 @@ func (p Policy) Apply(ctx context.Context, s Selection, save bool) error {
 		err = e
 	}
 	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	return os.Rename(f.Name(), p.path)

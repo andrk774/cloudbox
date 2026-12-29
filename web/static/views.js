@@ -661,8 +661,12 @@ function antivirusCard() {
       const row=h('div',{class:'row',style:'margin-top:12px'},check);
       if(!state.shared)row.append(save);
       form.append(row);
-      note.textContent=state.disabled?'Проверка отключена в конфигурации сервера.':state.invalid?'Настройки недействительны. Выберите доступный сканер.':'Если проверка не завершена, загрузка не публикуется.';
-      if(state.disabled){check.disabled=save.disabled=true}
+      note.textContent=state.disabled?'Проверка отключена в конфигурации сервера. Вне TEST и LOCAL загрузки заблокированы.':
+        state.invalid && state.shared?'Адрес общего сканера некорректен. Обратитесь к администратору сервера.':
+        state.invalid?'Настройки недействительны. Выберите доступный сканер.':'Если проверка не завершена, загрузка не публикуется.';
+      if(state.disabled || (state.shared && state.invalid)) {
+        check.disabled=save.disabled=select.disabled=timeout.disabled=true;
+      }
       async function submit(persist) {
         if(!form.reportValidity()||check.disabled)return;
         const body=state.shared?{}:{target:select.value,timeout:Number(timeout.value)};

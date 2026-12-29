@@ -188,6 +188,11 @@ sudo chown 1000:1000 backups
 
 ### 5. Соберите и запустите
 
+Для загрузки файлов нужен работающий ClamAV. Если внешнего сканера нет,
+добавьте автономную службу из [инструкции по проверке файлов](docs/SERVER_ANTIVIRUS.md).
+При её использовании указывайте `-f docker-compose.yml -f docker-compose.antivirus.yml`
+после `docker compose` во всех командах этого раздела.
+
 ```text
 docker compose config --quiet
 docker compose up -d --build
