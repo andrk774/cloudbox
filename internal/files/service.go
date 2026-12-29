@@ -282,43 +282,70 @@ func (s *Service) spool(ctx context.Context, r io.Reader, name string) (*spooled
 	if err != nil {
 		return nil, err
 	}
-	h := sha256.New()
-	limit := s.MaxUpload
-	if limit <= 0 {
-		limit = 1 << 62
-	}
-	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(r, limit+1))
+
+	limit := s.uploadLimit()
+	n, err := io.Copy(f, io.LimitReader(r, limit+1))
 	if err == nil && n > limit {
 		err = ErrTooLarge
 	}
 	if err == nil {
-		err = antivirus.Check(ctx, f, n)
+		var sp *spooled
+		sp, err = s.spoolFile(ctx, f, name)
+		if err == nil {
+			sp.own = true
+			return sp, nil
+		}
 	}
-	if err != nil {
-		f.Close()
-		os.Remove(f.Name())
-		return nil, err
-	}
-	return s.finishSpool(f, n, hex.EncodeToString(h.Sum(nil)), name, true), nil
+	f.Close()
+	os.Remove(f.Name())
+	return nil, err
 }
 
-// spoolFile — содержимое уже лежит во временном файле (WebDAV, докачка): считаем только хеш, без второй копии.
+func (s *Service) uploadLimit() int64 {
+	if s.MaxUpload > 0 {
+		return min(s.MaxUpload, antivirus.MaxBytes)
+	}
+	return antivirus.MaxBytes
+}
+
+// The digest must describe precisely the stream that received a clean verdict.
+// Hash during INSTREAM instead of trusting a separate read before the scan.
 func (s *Service) spoolFile(ctx context.Context, f *os.File, name string) (*spooled, error) {
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if st.Size() > s.uploadLimit() {
+		return nil, ErrTooLarge
+	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
 	h := sha256.New()
-	n, err := io.Copy(h, f)
+	if err := antivirus.Scan(ctx, io.TeeReader(f, h), st.Size()); err != nil {
+		return nil, err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	return s.finishSpool(f, st.Size(), hex.EncodeToString(h.Sum(nil)), name, false), nil
+}
+
+// Blobs get fresh private keys. Only commit a visible version if the exact
+// source bytes consumed by the storage backend match the scanned stream.
+func (s *Service) putChecked(ctx context.Context, key string, sp *spooled) error {
+	if _, err := sp.f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	h := sha256.New()
+	err := s.St.Put(ctx, key, io.TeeReader(sp.f, h), sp.size)
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("storage: %w", err)
 	}
-	if s.MaxUpload > 0 && n > s.MaxUpload {
-		return nil, ErrTooLarge
+	if hex.EncodeToString(h.Sum(nil)) != sp.sum {
+		return antivirus.ErrUnavailable
 	}
-	if err := antivirus.Check(ctx, f, n); err != nil {
-		return nil, err
-	}
-	return s.finishSpool(f, n, hex.EncodeToString(h.Sum(nil)), name, false), nil
+	return ctx.Err()
 }
 
 func (s *Service) finishSpool(f *os.File, n int64, sum, name string, own bool) *spooled {
@@ -353,6 +380,7 @@ func newBlobKey() string { return strings.ReplaceAll(NewID(), "-", "") }
 
 // WriteOpts — условия перезаписи.
 type WriteOpts struct {
+	PublicShare *Share // Verified link at request start. Commit rechecks access under a lock.
 	IfVersion   string // перезаписать, только если текущая версия совпадает (редактор, защита от потери правок)
 	LockID      string // блокировка WOPI, которой владеет пишущий
 	CreateOnly  bool   // никогда не перезаписывать существующий узел при создании документа
@@ -437,11 +465,9 @@ func (s *Service) writeSpooled(ctx context.Context, uid int64, parent *string, n
 		return nil, err
 	}
 	key := newBlobKey()
-	if _, err := sp.f.Seek(0, io.SeekStart); err != nil {
+	if err := s.putChecked(ctx, key, sp); err != nil {
+		s.queueGC(context.Background(), s.DB, key)
 		return nil, err
-	}
-	if err := s.St.Put(ctx, key, sp.f, sp.size); err != nil {
-		return nil, fmt.Errorf("storage: %w", err)
 	}
 	var node *Node
 	var err error
@@ -465,6 +491,14 @@ func (s *Service) commitWrite(ctx context.Context, uid int64, parent *string, na
 		return nil, err
 	}
 	defer tx.Rollback()
+	if o.PublicShare != nil {
+		if o.ActorID != 0 || !o.CreateOnly || parent == nil {
+			return nil, ErrForbidden
+		}
+		if err := s.checkGuestUpload(ctx, tx, uid, *parent, o.PublicShare); err != nil {
+			return nil, err
+		}
+	}
 	if o.ActorID != 0 && o.ActorID != uid {
 		if parent == nil {
 			return nil, ErrForbidden
@@ -855,6 +889,16 @@ func (s *Service) Trash(ctx context.Context, uid int64, id string) error {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE nodes SET trash_root=TRUE, trash_parent_id=parent_id WHERE id=$1`, n.ID); err != nil {
+		return err
+	}
+	// A restore must never reactivate an old public URL, including links
+	// rooted inside a folder. Preserve the owner's link history.
+	if _, err := tx.ExecContext(ctx, `WITH RECURSIVE t AS (
+        SELECT id FROM nodes WHERE id=$1
+        UNION SELECT n.id FROM nodes n JOIN t ON n.parent_id=t.id
+    ) UPDATE shares SET expires_at=clock_timestamp()
+        WHERE owner_id=$2 AND node_id IN (SELECT id FROM t)
+        AND (expires_at IS NULL OR expires_at > clock_timestamp())`, n.ID, uid); err != nil {
 		return err
 	}
 	return tx.Commit()

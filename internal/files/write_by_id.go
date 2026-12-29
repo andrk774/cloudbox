@@ -3,7 +3,6 @@ package files
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"io"
 	"strings"
 )
@@ -37,12 +36,9 @@ func (s *Service) WriteByID(ctx context.Context, actorID int64, nodeID string, r
 		return nil, err
 	}
 	key := newBlobKey()
-	if _, err := sp.f.Seek(0, io.SeekStart); err != nil {
-		return nil, err
-	}
-	if err := s.St.Put(ctx, key, sp.f, sp.size); err != nil {
+	if err := s.putChecked(ctx, key, sp); err != nil {
 		s.queueGC(context.Background(), s.DB, key)
-		return nil, fmt.Errorf("storage: %w", err)
+		return nil, err
 	}
 	n, err = s.commitWriteByID(ctx, actorID, nodeID, key, sp, o)
 	if err != nil {

@@ -71,6 +71,8 @@ func TestScanVerdictsAndExactBytes(t *testing.T) {
 		{"truncated", "stream: OK", ErrUnavailable},
 		{"extra-frame", "stream: OK\x00stream: ERROR\x00", ErrUnavailable},
 		{"trailing-data", "stream: OK\x00garbage", ErrUnavailable},
+		{"empty-label", "stream:  FOUND\x00", ErrUnavailable},
+		{"ambiguous", "stream: OK\x00stream: UnitTest.Marker FOUND\x00", ErrUnavailable},
 		{"garbage", "something: OK\x00", ErrUnavailable},
 		{"oversized", strings.Repeat("x", 5000) + "\x00", ErrUnavailable},
 	} {

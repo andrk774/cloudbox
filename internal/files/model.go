@@ -157,7 +157,8 @@ func ValidateName(name string) error {
 		return ErrInvalidName
 	}
 	for _, r := range name {
-		if unicode.IsControl(r) {
+		// Do not accept invisible direction overrides that reorder the extension.
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
 			return ErrInvalidName
 		}
 	}

@@ -27,6 +27,8 @@ func (s *Server) shareAuthorized(r *http.Request, sh *files.Share) bool {
 
 // loadShare достаёт ссылку и проверяет пароль. Возвращает nil, если ответ уже отправлен.
 func (s *Server) loadShare(w http.ResponseWriter, r *http.Request, needAuth bool) *files.Share {
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	sh, err := s.Files.ShareByToken(r.Context(), r.PathValue("token"))
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "ссылка не найдена или срок её действия истёк")
@@ -71,6 +73,13 @@ func (s *Server) pubInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	authorized := s.shareAuthorized(r, sh)
+	if !authorized {
+		// Keep the legacy client contract without identifying the file or folder.
+		writeJSON(w, http.StatusOK, map[string]any{
+			"name": "Защищённая ссылка", "authorized": false, "needs_password": true,
+		})
+		return
+	}
 	info := map[string]any{
 		"name": sh.NodeName, "is_dir": sh.IsDir, "needs_password": sh.HasPassword,
 		"authorized": authorized, "allow_upload": sh.AllowUpload, "expires_at": sh.ExpiresAt,
@@ -104,7 +113,7 @@ func (s *Server) pubAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name: s.shareCookieName(sh.Token), Value: s.shareCookieValue(sh), Path: "/",
+		Name: s.shareCookieName(sh.Token), Value: s.shareCookieValue(sh), Path: "/api/public/" + sh.Token,
 		HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 7 * 24 * 3600,
 		Secure: len(s.Cfg.PublicURL) > 8 && s.Cfg.PublicURL[:8] == "https://",
 	})
@@ -221,7 +230,7 @@ func (s *Server) pubUpload(w http.ResponseWriter, r *http.Request) {
 	q.Set("conflict", "rename")
 	q.Del("path")
 	r.URL.RawQuery = q.Encode()
-	if n := s.doUpload(w, r, sh.OwnerID, &dir.ID); n != nil {
+	if n := s.doUpload(w, r, sh.OwnerID, &dir.ID, sh); n != nil {
 		s.logAct(r, sh.OwnerID, "public_upload", n, "гость по ссылке")
 		s.Files.Notify(r.Context(), sh.OwnerID, "guest_upload", "Гость загрузил файл",
 			"«"+n.Name+"» в папку «"+dir.Name+"» по публичной ссылке.", "#/files/"+dir.ID, "")

@@ -148,3 +148,23 @@ test('Regular sharing and invalid or elapsed sessions do not enable chat actions
   assert.equal(await action(page).count(), 0);
   assert.equal(await page.evaluate(() => sessionStorage.getItem('cloudbox.chatShare.v1')), null);
 });
+
+test('Private folder link keeps the audience unchanged, public expiry needs a future date', async t => {
+  const { page, state } = await fixture(t, 390);
+  await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', {
+    value: { writeText: async text => { window.privateURL = text; } }
+  }));
+  await page.goto(cloud + '/#/files');
+  await page.locator('button[title="Ещё"]').click();
+  await page.locator('.ctx').getByText('Поделиться').click();
+  await page.getByRole('button', { name:'Копировать внутреннюю ссылку' }).click();
+  assert.equal(await page.evaluate(() => window.privateURL), cloud + '/#/file-id/' + item.id);
+  assert.deepEqual(state.writes, []);
+  const expiry = page.getByLabel('Срок публичной ссылки');
+  const delta = await expiry.evaluate(e => Date.parse(e.value) - Date.now());
+  assert.ok(Math.abs(delta - 7 * 86400000) < 120000);
+  await expiry.fill('');
+  await page.getByRole('button', {name:'Создать ссылку', exact:true}).click();
+  await page.getByText('Укажите будущую дату окончания.', {exact:true}).waitFor();
+  assert.deepEqual(state.writes, []);
+});

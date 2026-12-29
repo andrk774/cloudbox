@@ -44,8 +44,11 @@ func (s *Service) CreateUpload(ctx context.Context, owner, actor int64, parent *
 	if size < 0 {
 		return nil, errors.New("неверный размер")
 	}
-	if s.MaxUpload > 0 && size > s.MaxUpload {
+	if size > s.uploadLimit() {
 		return nil, ErrTooLarge
+	}
+	if err := s.checkWriteActor(ctx, s.DB, owner, parent, actor); err != nil {
+		return nil, err
 	}
 	if err := s.checkDir(ctx, s.DB, owner, parent); err != nil {
 		return nil, err
@@ -57,7 +60,7 @@ func (s *Service) CreateUpload(ctx context.Context, owner, actor int64, parent *
 		return nil, err
 	}
 	u := &Upload{ID: NewID(), OwnerID: owner, ActorID: actor, ParentID: parent, Name: name, RelPath: rel, Conflict: conflict, Size: size, ChunkSize: ChunkSize}
-	f, err := os.Create(s.uploadPath(u.ID))
+	f, err := os.OpenFile(s.uploadPath(u.ID), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return nil, err
 	}
@@ -112,6 +115,9 @@ func (s *Service) AppendUpload(ctx context.Context, actor int64, id string, offs
 	if err != nil {
 		return nil, err
 	}
+	if err := s.checkWriteActor(ctx, s.DB, u.OwnerID, u.ParentID, actor); err != nil {
+		return nil, err
+	}
 	if offset != u.Received {
 		return u, ErrOffset
 	}
@@ -157,6 +163,9 @@ func (s *Service) CompleteUpload(ctx context.Context, actor int64, id string) (*
 	if u.Received != u.Size {
 		return nil, u, fmt.Errorf("получено %d из %d байт", u.Received, u.Size)
 	}
+	if err := s.checkWriteActor(ctx, s.DB, u.OwnerID, u.ParentID, actor); err != nil {
+		return nil, u, err
+	}
 	parent := u.ParentID
 	if u.RelPath != "" {
 		if parent, err = s.EnsureDirs(ctx, u.OwnerID, parent, u.RelPath); err != nil {
@@ -173,8 +182,24 @@ func (s *Service) CompleteUpload(ctx context.Context, actor int64, id string) (*
 	if err != nil {
 		return nil, u, err
 	}
-	n, err := s.WriteFile(ctx, u.OwnerID, parent, name, f)
-	f.Close()
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, u, err
+	}
+	if st.Size() != u.Size {
+		return nil, u, ErrOffset
+	}
+	sp, err := s.spoolFile(ctx, f, name)
+	if err != nil {
+		return nil, u, err
+	}
+	if sp.size != u.Size {
+		return nil, u, ErrOffset
+	}
+	n, err := s.writeSpooled(ctx, u.OwnerID, parent, name, sp, WriteOpts{
+		ActorID: actor, CreateOnly: u.Conflict == "rename",
+	})
 	if err != nil {
 		return nil, u, err
 	}

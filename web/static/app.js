@@ -1304,12 +1304,15 @@ function shareDialog(n) {
     // --- публичные ссылки
     const pw = h('input', { type: 'text', placeholder: 'без пароля', autocomplete: 'off' });
     const exp = h('input', { type: 'datetime-local', 'aria-label':'Срок публичной ссылки' });
+    const defaultExpiry = new Date(Date.now() + 7 * 86400000);
+    exp.value = new Date(defaultExpiry.getTime() - defaultExpiry.getTimezoneOffset() * 60000).toISOString().slice(0,16);
+    exp.required = true;
     const up = h('input', { type: 'checkbox' });
     const direct = [
-      !n.e2e && !n.is_dir ? h('div',{class:'connection-tools'},
-        h('button',{class:'btn',onclick:()=>copyText(new URL('/#/file-id/' + n.id, location.origin).href)},'Копировать внутреннюю ссылку'),
-        h('button',{class:'btn',onclick:()=>{m.close();Connections.sendFile(n).catch(report);}},'В Mango Messenger')) : null,
-      !n.e2e && !n.is_dir ? h('p',{class:'hint'},'Внутренняя ссылка открывается только у пользователей с доступом. Разрешение можно отозвать ниже.') : null,
+      !n.e2e ? h('div',{class:'connection-tools'},
+        h('button',{class:'btn primary',onclick:()=>copyText(new URL('/#/file-id/' + n.id, location.origin).href)},'Копировать внутреннюю ссылку'),
+        n.is_dir ? null : h('button',{class:'btn',onclick:()=>{m.close();Connections.sendFile(n).catch(report);}},'В Mango Messenger')) : null,
+      !n.e2e ? h('p',{class:'hint'},'Внутренняя ссылка работает только для тех, у кого уже есть доступ. Её можно переслать без изменения прав.') : null,
       h('h4', { class: 'sect' }, '👥 Пользователи и группы'),
       h('div', { class: 'row-inline' }, h('div', { style: 'flex:1;position:relative' }, q, results),
         h('label', { class: 'check', style: 'margin:0;white-space:nowrap' }, rw, 'может изменять')),
@@ -1333,7 +1336,7 @@ function shareDialog(n) {
         h('div', { style: 'margin-top:12px' }, h('button', { class: 'btn primary', onclick: async () => {
           try {
             const expiry=exp.value?new Date(exp.value):null;
-            if (!exp.checkValidity() || (expiry && !(expiry.getTime()>Date.now()))) {toast('Укажите будущую дату окончания.',true);return;}
+            if (!exp.value || !exp.checkValidity() || (expiry && !(expiry.getTime()>Date.now()))) {toast('Укажите будущую дату окончания.',true);return;}
             const request={ node_id:n.id,password:pw.value,allow_upload:up.checked,expires_at:expiry?.toISOString()||null };
             const who=request.password?'Все, у кого есть ссылка и пароль':'Любой человек со ссылкой';
             const rights='просмотр и скачивание'+(request.allow_upload?', добавление файлов в папку':'');

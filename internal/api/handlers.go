@@ -114,14 +114,14 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	n := s.doUpload(w, r, perm.Owner, parent)
+	n := s.doUpload(w, r, perm.Owner, parent, nil)
 	if n != nil {
 		s.logAct(r, perm.Owner, "upload", n, "")
 		s.Files.CheckQuotaWarning(r.Context(), perm.Owner)
 	}
 }
 
-func (s *Server) doUpload(w http.ResponseWriter, r *http.Request, owner int64, parent *string) *files.Node {
+func (s *Server) doUpload(w http.ResponseWriter, r *http.Request, owner int64, parent *string, guest *files.Share) *files.Node {
 	q := r.URL.Query()
 	name := q.Get("name")
 	if err := files.ValidateName(name); err != nil {
@@ -143,7 +143,11 @@ func (s *Server) doUpload(w http.ResponseWriter, r *http.Request, owner int64, p
 		}
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, (s.Cfg.MaxUploadMB<<20)+1)
-	n, err := s.Files.Write(r.Context(), owner, parent, name, r.Body)
+	opts := files.WriteOpts{CreateOnly: q.Get("conflict") == "rename", PublicShare: guest}
+	if guest == nil {
+		opts.ActorID = userFrom(r).ID
+	}
+	n, err := s.Files.WriteOpt(r.Context(), owner, parent, name, r.Body, opts)
 	var mbe *http.MaxBytesError
 	if errors.As(err, &mbe) {
 		err = files.ErrTooLarge
@@ -202,7 +206,9 @@ func (s *Server) thumb(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) serveThumb(w http.ResponseWriter, r *http.Request, n *files.Node) {
 	// Every thumbnail, including a 304, must pass current access checks.
-	w.Header().Set("Cache-Control", "private, no-cache, must-revalidate")
+	if r.PathValue("token") == "" {
+		w.Header().Set("Cache-Control", "private, no-cache, must-revalidate")
+	}
 	size, _ := strconv.Atoi(r.URL.Query().Get("s"))
 	if size == 0 {
 		size = 256
@@ -277,7 +283,9 @@ func serveBlob(w http.ResponseWriter, r *http.Request, b storage.Blob, n *files.
 	}
 	h.Set("Content-Type", ctype)
 	h.Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'")
-	h.Set("Cache-Control", "private, max-age=0, must-revalidate")
+	if r.PathValue("token") == "" {
+		h.Set("Cache-Control", "private, max-age=0, must-revalidate")
+	}
 	if n.SHA256 != "" {
 		h.Set("X-Checksum-SHA256", n.SHA256)
 	}

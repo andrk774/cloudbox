@@ -37,6 +37,15 @@ type Client struct {
 func Scan(ctx context.Context, r io.Reader, size int64) error {
 	if os.Getenv("MANGO_ANTIVIRUS_MODE") == "disabled" {
 		if env := os.Getenv("MANGO_ENV"); env == "TEST" || env == "LOCAL" {
+
+			// Keep byte counting and digest binding active for fixture uploads.
+			if size < 0 || size > MaxBytes {
+				return ErrTooLarge
+			}
+			n, err := io.Copy(io.Discard, io.LimitReader(r, size+1))
+			if err != nil || n != size || ctx.Err() != nil {
+				return ErrUnavailable
+			}
 			return nil
 		}
 		return ErrUnavailable
@@ -146,6 +155,10 @@ func (c Client) Scan(ctx context.Context, r io.Reader, size int64) error {
 		return nil
 	}
 	if strings.HasPrefix(response, "stream: ") && strings.HasSuffix(response, " FOUND\x00") {
+		label := strings.TrimSuffix(strings.TrimPrefix(response, "stream: "), " FOUND\x00")
+		if strings.TrimSpace(label) == "" || strings.ContainsAny(label, "\x00\r\n") {
+			return ErrUnavailable
+		}
 		return ErrRejected
 	}
 	return ErrUnavailable
