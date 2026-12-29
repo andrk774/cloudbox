@@ -1147,6 +1147,12 @@ func (s *Service) Versions(ctx context.Context, uid int64, id string) ([]Version
 
 // RestoreVersion делает старую версию текущей (создаётся новая версия с тем же содержимым).
 func (s *Service) RestoreVersion(ctx context.Context, uid int64, id, vid string) (*Node, error) {
+	return s.RestoreVersionIfCurrent(ctx, uid, id, vid, "")
+}
+
+// RestoreVersionIfCurrent checks the reviewed version after taking the node
+// lock. A concurrent edit between the preview and the restore wins.
+func (s *Service) RestoreVersionIfCurrent(ctx context.Context, uid int64, id, vid, expected string) (*Node, error) {
 	if !ValidID(vid) || !ValidID(id) {
 		return nil, ErrNotFound
 	}
@@ -1165,6 +1171,9 @@ func (s *Service) RestoreVersion(ctx context.Context, uid int64, id, vid string)
 	n, err := s.get(ctx, tx, uid, id)
 	if err != nil {
 		return nil, err
+	}
+	if expected != "" && (n.VersionID == nil || *n.VersionID != expected) {
+		return nil, ErrConflict
 	}
 	var size int64
 	if err := tx.QueryRowContext(ctx, `SELECT size FROM versions WHERE id=$1 AND node_id=$2`, vid, n.ID).Scan(&size); err != nil {

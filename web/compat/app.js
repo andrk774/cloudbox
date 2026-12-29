@@ -185,12 +185,12 @@ function askText(title, label, value = '', okLabel = 'OK', type = 'text') {
   });
 }
 
-function confirmDialog(title, text, okLabel = 'Удалить', danger = true) {
+function confirmDialog(title, text, okLabel = 'Удалить', danger = true, cancelLabel = 'Отмена') {
   return new Promise(resolve => {
     let done = false;
     modal({
       title, body: h('p', {style:'white-space:pre-wrap;overflow-wrap:anywhere'}, text),
-      buttons: [{ label: 'Отмена' }, { label: okLabel, primary: !danger, danger, onClick: () => { done = true; resolve(true); } }],
+      buttons: [{ label: cancelLabel }, { label: okLabel, primary: !danger, danger, onClick: () => { done = true; resolve(true); } }],
       onClose: () => { if (!done) resolve(false); },
     });
   });
@@ -1410,10 +1410,169 @@ function bulkReview(nodes,action){
  const names=nodes.slice(0,5).map(n=>n.name).join('\n');
  return prompt(action+' · '+nodes.length+' объектов\n'+names+'\nДля подтверждения введите количество объектов')===String(nodes.length);
 }
+// Tree metadata stays in this tab. The snapshot is advisory; the server still
+// authorizes each operation. Never send a deletion for an incomplete preview.
+async function reviewTree(node) {
+  const {entries} = await api('GET', '/api/sync/tree?root=' + encodeURIComponent(node.id));
+  if (!Array.isArray(entries) || entries.some(x => !x?.id || typeof x.is_dir !== 'boolean')) {
+    throw new Error('Не удалось получить полный состав папки. Повторите проверку.');
+  }
+  return entries;
+}
+
+async function deletionPlan(nodes) {
+  const all = new Map(nodes.map(n => [n.id,n]));
+  const nested = new Set();
+  for (const node of nodes) {
+    if (!node.is_dir) continue;
+    for (const item of await reviewTree(node)) {
+      all.set(item.id, item);
+      nested.add(item.id);
+    }
+  }
+  const rows = Array.from(all.values());
+  const files = rows.filter(n=>!n.is_dir);
+  return {
+    roots: nodes.filter(n=>!nested.has(n.id)),
+    summary: 'Файлов с учётом вложений — ' + files.length + '. Папок — ' + (rows.length-files.length) +
+        '. Объём файлов — ' + fmtSize(files.reduce((sum,n)=>sum+(n.size||0),0)) + '.',
+    versions: JSON.stringify(rows.map(n=>[n.id,n.version_id,n.etag,n.path]).sort((a,b)=>a[0].localeCompare(b[0])))
+  };
+}
+
+async function confirmRemoval(nodes, text, revision) {
+  if (!nodes.some(n=>n.is_dir)) return await confirmDialog('Удалить?',text) && revision===routeRevision ? nodes : [];
+  try {
+    const plan = await deletionPlan(nodes);
+    if (revision !== routeRevision || !await confirmDialog('Переместить в корзину?', text + '\n\n' + plan.summary +
+        '\nПубличные ссылки внутри этих папок перестанут работать.', 'Удалить')) return [];
+    if (revision !== routeRevision) return [];
+    const latest = await deletionPlan(nodes);
+    if (latest.versions !== plan.versions) {
+      toast('Состав папок изменился. Проверьте удаление ещё раз.', true);
+      return [];
+    }
+    return revision === routeRevision ? plan.roots : [];
+  } catch (e) { report(e); return []; }
+}
+
+// Look only in destination directories that actually exist. Import paths use
+// "/" as a separator. A repeated path in the same batch is also a collision.
+async function reviewImport(entries, parent) {
+  const pending = new Map(), seen = new Set(), replacements = [];
+  function list(folder) {
+    if (!pending.has(folder)) pending.set(folder, api('GET',folder ? '/api/files?parent=' + encodeURIComponent(folder) : '/api/files')
+      .then(d=>{
+        if (!Array.isArray(d?.items)) throw new Error('Не удалось проверить существующие имена.');
+        return new Map(d.items.map(n=>[n.name.toLowerCase(),n]));
+      }));
+    return pending.get(folder);
+  }
+  for (const {file,path,renameCopy} of entries) {
+    if (renameCopy) continue;
+    let current = parent || null;
+    const names = (path || '').split('/').filter(Boolean);
+    for (const name of names) {
+      const next = (await list(current)).get(name.toLowerCase());
+      if (!next?.is_dir) { current = undefined; break; }
+      current = next.id;
+    }
+    const full = [...names,file.name].join('/');
+    const match = current===undefined ? null : (await list(current)).get(file.name.toLowerCase());
+    if (seen.has(full.toLowerCase()) || (match && !match.is_dir)) replacements.push(full);
+    seen.add(full.toLowerCase());
+  }
+  const count = entries.length;
+  const examples = replacements.slice(0,5).join('\n');
+  return await confirmDialog('Проверить загрузку', 'Выбрано файлов — ' + count +
+    '. Возможных замен — ' + replacements.length + '.' + (examples ? '\n\n' + examples +
+    (replacements.length > 5 ? '\n…' : '') + '\n\nИзменённые файлы могут стать новыми версиями существующих.' : ''),
+    'Загрузить',false);
+}
+
+async function confirmGrantChange(n, grant, write) {
+  let scope = '';
+  if (n.is_dir && grant.group_id) {
+    const entries = await reviewTree(n);
+    const folders = entries.filter(row=>row.is_dir).length;
+    scope = '\nВложенных папок — ' + folders + '. Файлов — ' + (entries.length-folders) +
+      '. Права группы распространяются на всё это дерево, включая новых участников группы.';
+  }
+  return confirmDialog('Изменить права?',
+    '«' + n.name + '»\n' + Connections.grantLabel({...grant,can_write:write}) + scope +
+    '\nДругие разрешения сохранятся.', 'Изменить', false);
+}
+
+function confirmRevokeGrant(n, acc, us) {
+  const others = [...acc.user_shares,...(acc.inherited || [])].filter(g=>g.id!==us.id);
+  const matching = others.filter(g=>us.user_id && us.user_id===g.user_id || us.group_id && us.group_id===g.group_id);
+  const possible = others.filter(g=>g.group_id && g.group_id!==us.group_id);
+  let note = '«' + n.name + '»\n' + Connections.grantLabel(us);
+  if (matching.length) note += '\n\nОстанется через родительские папки:\n' + matching.map(g=>Connections.grantLabel(g)).join('\n');
+  if (possible.length) note += '\n\nУчастники этих групп сохранят доступ:\n' + possible.map(g=>Connections.grantLabel(g)).join('\n') +
+    '\nЧленство конкретного пользователя не проверено.';
+  return confirmDialog('Снять это разрешение?', note + '\n\nДругие разрешения и публичные ссылки останутся активными.', 'Снять разрешение');
+}
+
+function nestedAccessReview(n) {
+  const output = h('div', {style:'overflow-wrap:anywhere'});
+  const status = h('p', {class:'hint',role:'status'});
+  let stop = false;
+  const cancel = h('button',{class:'btn',hidden:true,onclick:()=>{stop=true;}},'Остановить');
+  const inspect = h('button', {class:'btn',onclick:async()=>{
+    inspect.disabled = true;
+    cancel.hidden = false;
+    stop = false;
+    output.replaceChildren();
+    status.textContent = 'Проверяем папки…';
+    const revision = routeRevision;
+    try {
+      const folders = (await reviewTree(n)).filter(row=>row.is_dir);
+      let checked = 0, found = 0;
+      for (const folder of folders) {
+        if (stop || !inspect.isConnected || revision !== routeRevision) break;
+        const data = await api('GET','/api/files/' + encodeURIComponent(folder.id) + '/access');
+        if (stop || !inspect.isConnected || revision !== routeRevision) break;
+        if (!data.owner || !Array.isArray(data.user_shares)) throw new Error('Проверка доступна владельцу папки.');
+        checked++;
+        const inherited = data.inherited || [];
+        const grants = data.user_shares.filter(g=>!inherited.some(parent=>
+          (g.user_id && parent.user_id===g.user_id || g.group_id && parent.group_id===g.group_id) &&
+          (!g.can_write || parent.can_write)));
+        if (grants.length) {
+          found++;
+          output.append(h('details',null,h('summary',{style:'cursor:pointer'}, folder.path + ' · ' + grants.length),
+            grants.map(g=>h('p',{class:'hint'},Connections.grantLabel(g)))));
+        }
+        status.textContent = 'Проверено папок — ' + checked + ' из ' + folders.length;
+      }
+      status.textContent = (checked===folders.length ? 'Проверено' : 'Проверка остановлена. Просмотрено') +
+        ' папок — ' + checked + ' из ' + folders.length + '. С дополнительными правами — ' + found +
+        '. Сравниваются личные и групповые назначения. Состав групп и ссылки не учитываются.';
+    } catch (e) { status.textContent = 'Проверка не завершена. Повторите позже.'; report(e); }
+    finally { inspect.disabled = false; cancel.hidden = true; }
+  }},'Сравнить права вложенных папок');
+  return h('div',{style:'margin:12px 0'},inspect,cancel,status,output);
+}
+
+function guestPreview(sh, expired) {
+  if (expired || !sh.url) return null;
+  let target;
+  try { target = new URL(sh.url,location.origin); } catch { return null; }
+  if (target.origin!==location.origin || !/^\/s\/[A-Za-z0-9_-]{16,128}$/.test(target.pathname)) return null;
+  return h('div', {class:'hint',style:'margin:6px 0'},
+    h('a',{href:target.pathname,target:'_blank',rel:'noopener noreferrer'},'Открыть как гость ↗'),
+    ' · ' + (sh.upload_only ? 'Только отправка файлов' : sh.allow_upload ? 'Просмотр, скачивание и загрузка' : 'Просмотр и скачивание') +
+    (sh.has_password ? '. Пароль может быть уже введён в этом браузере.' : '.'));
+}
+
+
 async function trashNodes(nodes) {
+  const revision = routeRevision;
   if(!bulkReview(nodes,'Перемещение в корзину'))return;
   const text = nodes.length === 1 ? `«${nodes[0].name}» будет перемещён в корзину.` : `Объекты (${nodes.length}) будут перемещены в корзину.`;
-  if (!await confirmDialog('Удалить?', text)) return;
+  nodes = await confirmRemoval(nodes, text, revision);
+  if (!nodes.length || revision !== routeRevision) return;
   let ok = 0;
   for (const n of nodes) { try { await api('DELETE', '/api/files/' + n.id); ok++; } catch (e) { report(e); } }
   if (ok) toast(`В корзине: ${ok}`);
@@ -1523,9 +1682,19 @@ function shareDialog(n) {
       h('span', null, us.group_id ? '👥' : '👤'), h('div', { class: 'grow' }, us.target_name, us.group_id ? h('span', { class: 'badge' }, 'группа') : null,
         h('div',{class:'sub'},Connections.until(us.expires_at))),
       h('label', { class: 'check', style: 'margin:0' }, h('input', { type: 'checkbox', checked: us.can_write, onchange: async e => {
-        try { await api('PATCH', '/api/user-shares/' + us.id, { can_write: e.target.checked }); toast('Права изменены'); } catch (ex) { report(ex); }
+        const input = e.target;
+        const write = input.checked;
+        input.disabled = true;
+        input.checked = us.can_write;
+        try {
+          if (!await confirmGrantChange(n, us, write) || !input.isConnected) return;
+          await api('PATCH', '/api/user-shares/' + us.id, {can_write:write});
+          us.can_write = input.checked = write;
+          toast('Права изменены');
+        } catch (ex) { report(ex); }
+        finally { input.disabled = false; }
       } }), 'изменение'),
-      h('button', { class: 'btn danger', onclick: async () => { try { await api('DELETE', '/api/user-shares/' + us.id); load(); drawList(); } catch (e) { report(e); } } }, 'Закрыть доступ')));
+      h('button', { class: 'btn danger', onclick: async () => { try { if (!await confirmRevokeGrant(n, acc, us) || !body.isConnected) return; await api('DELETE', '/api/user-shares/' + us.id); load(); drawList(); } catch (e) { report(e); } } }, 'Закрыть доступ')));
     // --- публичные ссылки
     const pw = h('input', { type: 'text', placeholder: 'без пароля', autocomplete: 'off' });
     const exp = h('input', { type: 'datetime-local', 'aria-label':'Срок публичной ссылки' });
@@ -1543,6 +1712,7 @@ function shareDialog(n) {
       h('div', { class: 'row-inline' }, h('div', { style: 'flex:1;position:relative' }, q, results),
         h('label', { class: 'check', style: 'margin:0;white-space:nowrap' }, rw, 'может изменять')),
       h('label', null, 'Доступ до (пусто — до отзыва)', until),
+      n.is_dir ? nestedAccessReview(n) : null,
       userRows.length ? h('div', null, userRows) : h('p',{class:'hint'}, 'Прямых разрешений нет.'),
       acc.inherited?.length ? h('div', {class:'card'},h('b',null,'Через родительские папки'),
         acc.inherited.map(g=>h('p',{class:'hint'},Connections.grantLabel(g),
@@ -1661,6 +1831,7 @@ function shareRow(sh, reload) {
         try { await api('DELETE', '/api/shares/' + sh.id); await reload(); } catch (e) { report(e); }
       } }, 'Удалить')),
     h('div', { class: 'sub' }, meta),
+    guestPreview(sh, expired),
     linkSettings(sh, reload));
 }
 
@@ -1830,15 +2001,102 @@ function documentTools(n, versions, pane) {
       if(!selected){result.textContent='Нет сохранённых версий к этому времени.';return;}
       result.replaceChildren(h('p',{},fmtDate(selected.created_at)+' · '+fmtSize(selected.size)+(selected.current?' · текущая':'')),download(selected));
       if(writable(n)&&!selected.current)result.append(h('button',{class:'btn',onclick:async()=>{
-        if(!await confirmDialog('Восстановить версию?',n.name+' · '+fmtDate(selected.created_at)+'. Будет создана новая версия.','Восстановить',false))return;
-        try{
-          await api('POST',url+'/versions/'+selected.id+'/restore',undefined,{headers:{'If-Match':current.id}});
-          toast('Версия восстановлена');await detVersions(n,pane);route();
-        }catch(e){report(e);}
+        await restoreReviewedVersion(n,selected,current,pane);
       }},'Восстановить на дату'));
     };
   });
   return area;
+}
+
+function revisionUrl(n, v) {
+  return '/api/files/' + encodeURIComponent(n.id) + '/content?version=' + encodeURIComponent(v.id);
+}
+
+function revisionTools(n, versions) {
+  const pick = h('select',{'aria-label':'Редакция для проверки',style:'max-width:100%'},
+    versions.map(v=>h('option',{value:v.id},fmtDate(v.created_at)+' · '+fmtSize(v.size)+' · '+v.sha256.slice(0,8))));
+  const status = h('p',{role:'status',class:'hint'});
+  const link = h('button',{class:'btn',onclick:()=>{
+    const v = versions.find(row=>row.id===pick.value);
+    if (v) copyText(new URL(revisionUrl(n,v),location.origin).href);
+  }},'Копировать ссылку на версию');
+  const verify = h('button',{class:'btn',onclick:async()=>{
+    const chosen = versions.find(row=>row.id===pick.value);
+    if (!chosen || !crypto.subtle) { status.textContent='Проверка требует защищённого подключения.'; return; }
+    const eligible = v=>Number.isSafeInteger(v.size) && v.size>=0 && v.size<=16*1024*1024 && /^[a-f0-9]{64}$/i.test(v.sha256);
+    if (!eligible(chosen)) { status.textContent='Нужны SHA-256 и размер до 16 МБ.'; return; }
+    // A missing response or access denial is not evidence of corruption.
+    async function matches(v) {
+      const result = await fetch(revisionUrl(n,v),{credentials:'same-origin',cache:'no-store',redirect:'error'});
+      if (result.status!==200 || !result.body) throw new Error('Версия недоступна');
+      const reader = result.body.getReader();
+      const data = new Uint8Array(v.size);
+      let count = 0;
+      for (;;) {
+        const {value, done} = await reader.read();
+        if (done) break;
+        if (value.length > data.length-count) { await reader.cancel(); return false; }
+        data.set(value,count);
+        count += value.length;
+      }
+      if (count!==v.size) return false;
+      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
+      return Array.from(hash,b=>b.toString(16).padStart(2,'0')).join('')===v.sha256.toLowerCase();
+    }
+    status.textContent='Проверяем размер и SHA-256…';
+    pick.disabled=verify.disabled=link.disabled=true;
+    let mismatch=false;
+    try {
+      if (await matches(chosen)) { status.textContent='Размер и SHA-256 совпадают.'; return; }
+      mismatch=true;
+      const distance=v=>Math.abs(Date.parse(chosen.created_at)-Date.parse(v.created_at));
+      const nearby=versions.filter(v=>v!==chosen&&eligible(v)).sort((a,b)=>distance(a)-distance(b)).slice(0,2);
+      for (const alternative of nearby) {
+        if (!verify.isConnected) return;
+        if (await matches(alternative)) {
+          status.replaceChildren('Размер или SHA-256 не совпадает. ',
+            h('a',{href:revisionUrl(n,alternative)},'Скачать проверенную версию от '+fmtDate(alternative.created_at)));
+          return;
+        }
+      }
+      status.textContent='Размер или SHA-256 не совпадает. Среди проверенных редакций замены нет.';
+    } catch {
+      status.textContent=mismatch?'Размер или SHA-256 не совпадает. Другую редакцию проверить не удалось.':'Проверка недоступна. Проверьте подключение и права.';
+    } finally { pick.disabled=verify.disabled=link.disabled=false; }
+  }},'Проверить целостность');
+  pick.onchange=()=>status.replaceChildren();
+  return h('details',{style:'margin:12px 0;overflow-wrap:anywhere'},
+    h('summary',{style:'cursor:pointer'},'Проверка и ссылка на редакцию'),pick,
+    h('p',{class:'hint'},'Внутренняя ссылка работает только с доступом к файлу, пока эта версия хранится в облаке.'),
+    link, h('p',{class:'hint'},'Проверка скачает в память выбранную редакцию и при несовпадении до двух ближайших. До 16 МБ каждая. Это сверка с сохранённым хешем.'),
+    verify,status);
+}
+
+async function restoreReviewedVersion(n, selected, expected, pane) {
+  if (!expected?.id || !selected?.id || !pane.isConnected) return;
+  async function restore(from, to) {
+    const base = '/api/files/' + encodeURIComponent(n.id);
+    const latest = await api('GET',base);
+    if (!pane.isConnected || latest.version_id!==from) throw new Error('Файл уже изменён. Обновите версии и сравните правки заново.');
+    return api('POST',base+'/versions/'+encodeURIComponent(to)+'/restore',undefined,{headers:{'If-Match':from}});
+  }
+  try {
+    if (!await confirmDialog('Восстановить версию?',n.name+'\nИз версии от '+fmtDate(expected.created_at)+
+        ' к редакции от '+fmtDate(selected.created_at)+'. Будет создана новая версия.','Восстановить',false)) return;
+    const result=await restore(expected.id,selected.id);
+    if (result?.version_id && pane.isConnected && await confirmDialog('Версия восстановлена',
+        'Можно сразу вернуть предыдущее содержимое, пока оно хранится в облаке. Новые правки не будут заменены.',
+        'Отменить восстановление',false,'Оставить версию')) {
+      await restore(result.version_id,expected.id);
+      toast('Предыдущее содержимое возвращено.');
+    }
+    if (pane.isConnected) await detVersions(n,pane);
+    route();
+  } catch(e) {
+    if (e.status===412) toast('Файл изменён. Обновите версии и сравните правки заново.',true);
+    else report(e);
+    if (pane.isConnected) detVersions(n,pane).catch(report);
+  }
 }
 
 async function detVersions(n, pane) {
@@ -1862,14 +2120,13 @@ async function detVersions(n, pane) {
     for(const select of [from,to])select.onchange=()=>out.replaceChildren();
     comparison.append(h('h3',null,'Сравнение версий'),h('p',{class:'hint'},'Локальное сравнение текста. Форматирование и подписи сверяйте по оригиналам.'),h('label',null,'Было ',from),h('label',null,'Стало ',to),run,out);
   }
-  pane.replaceChildren(...[documentTools(n,vs,pane),comparison].filter(Boolean),h('div', { class: 'hint' }, 'При каждой перезаписи файла сохраняется предыдущая версия.'),
+  pane.replaceChildren(...[documentTools(n,vs,pane),comparison].filter(Boolean),...(!n.e2e && vs.length ? [revisionTools(n,vs)] : []), h('div', { class: 'hint' }, 'При каждой перезаписи файла сохраняется предыдущая версия.'),
     ...vs.map(v => h('div', { class: 'list-row' },
       h('div', { class: 'grow' }, fmtDate(v.created_at), v.current ? h('span', { class: 'badge cur' }, 'текущая') : null,
         h('div', { class: 'sub' }, fmtSize(v.size) + ' · sha256 ' + v.sha256.slice(0, 12))),
       h('a', { class: 'btn', href: `/api/files/${n.id}/content?version=${v.id}` }, 'Скачать'),
       v.current || !writable(n) ? null : h('button', { class: 'btn', onclick: async () => {
-        try { await api('POST', `/api/files/${n.id}/versions/${v.id}/restore`); toast('Версия восстановлена'); detVersions(n, pane); route(); }
-        catch (e) { report(e); }
+        await restoreReviewedVersion(n,v,vs.find(row=>row.current),pane);
       } }, 'Восстановить'))));
 }
 
@@ -2061,10 +2318,16 @@ function preview(n, list) {
 // ---------- загрузка файлов (с докачкой больших) ----------
 const uploads = { queue: [], active: 0, panel: null, list: null, total: 0, done: 0, failed: 0 };
 
-function uploadFiles(entries, parent = state.parent) {
+async function uploadFiles(entries, parent = state.parent) {
   if (!entries.length) return;
   if (state.view === 'files' && !state.canWrite) { toast('В эту папку нельзя загружать', true); return; }
   if(entries.length>=5&&!bulkReview(entries.map(e=>e.file),'Массовая загрузка. Могут появиться новые версии существующих файлов'))return;
+  if (entries.length >= 5) {
+    const revision = routeRevision, actor = state.me?.id;
+    try {
+      if (!await reviewImport(entries, parent) || revision !== routeRevision || !actor || actor !== state.me?.id) return;
+    } catch (error) { report(error); return; }
+  }
   if (!uploads.panel) {
     uploads.list = h('div', { class: 'items' });
     uploads.title = h('span');

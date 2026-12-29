@@ -443,7 +443,7 @@ func (s *Server) restoreVersion(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	nn, err := s.Files.RestoreVersion(r.Context(), perm.Owner, n.ID, r.PathValue("vid"))
+	nn, err := s.Files.RestoreVersionIfCurrent(r.Context(), perm.Owner, n.ID, r.PathValue("vid"), strings.Trim(r.Header.Get("If-Match"), `"`))
 	if err != nil {
 		fail(w, err)
 		return

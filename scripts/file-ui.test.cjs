@@ -34,6 +34,7 @@ async function fixture(t, width=1360, reducedMotion='no-preference') {
       return fs.existsSync(file) ? route.fulfill({path:file}) : route.abort();
     }
     let json = [];
+    if (pathname === '/api/sync/tree') json = {entries:[]};
     if (request.method() !== 'GET') writes.push(pathname);
     if (pathname === '/api/auth/status') json = {logged_in:true};
     if (pathname === '/api/me') json = {user:{id:1,username:'demo'},max_upload_bytes:1024,webdav_url:site+'/dav'};
@@ -177,4 +178,112 @@ test('file motion choices persist and respect the system reduced motion preferen
   await page.emulateMedia({reducedMotion:'reduce'});
   await page.waitForFunction(()=>window.mangoMotion.level==='off');
   assert.equal(await page.evaluate(()=>window.mangoMotion.enabled('delete')),false);
+});
+const reviewRows = [
+  {...child,path:'Документы'}, {...file,id:'nested',is_dir:false,path:'Документы/первый.txt'},
+  {...file,id:'second',is_dir:false,path:'второй.txt'}
+];
+test('Nested removal counts descendants and refuses a changed snapshot', async t => {
+  const { page,writes } = await fixture(t);
+  let reads=0;
+  await page.route('**/api/sync/tree?root=work', r=>r.fulfill({json:{entries:++reads===1?reviewRows:reviewRows.slice(1)}}));
+  await page.getByLabel('Выбрать '+folder.name,{exact:true}).check();
+  await page.locator('.selbar .danger').click();
+  const dialog=page.locator('.modal');
+  assert.match(await dialog.innerText(),/вложений — 2\. Папок — 2/);
+  await dialog.locator('footer .danger').click();
+  await page.getByText(/Состав папок изменился/).waitFor();
+  assert(!writes.includes('/api/files/work'));
+  await page.locator('.selbar .danger').click();
+  await dialog.locator('footer .danger').click();
+  await page.waitForFunction(()=>!document.querySelector('.modal'));
+  await page.waitForTimeout(100);
+  assert.equal(writes.filter(p=>p==='/api/files/work').length,1);
+});
+test('A bulk import displays actual replacements before starting any job', async t=>{
+  const {page,writes}=await fixture(t);
+  page.on('dialog',d=>d.accept('5'));
+  await page.locator('input[type=file][multiple]').first().setInputFiles([file.name,'a.txt','b.txt','c.txt','d.txt'].map(name=>({
+    name,mimeType:'text/plain',buffer:Buffer.from('fixture')
+  })));
+  const dialog=page.locator('.modal');
+  assert.match(await dialog.innerText(),/Возможных замен — 1\./);
+  assert.match(await dialog.innerText(),/Текст\.txt/);
+  await dialog.locator('footer').getByText('Отмена').click();
+  assert.equal(await page.locator('.up-item').count(),0);
+  assert.equal(writes.length,0);
+});
+test('Folder audience review, guest preview and group grant cancellations',async t=>{
+  const {page,writes}=await fixture(t,390);
+  const group={group_id:1,id:'team',target_name:'Редакторы',can_write:false,node_id:folder.id};
+  const direct={user_id:2,id:'friend',target_name:'Читатель',can_write:false,node_id:folder.id};
+  const good='/s/example_link_00001';
+  await page.route('**/api/files/work/access',r=>r.fulfill({json:{owner:true,user_shares:[direct,group],links:
+    [good,'https://example.invalid'+good].map((url,i)=>({id:'link'+i,url,token:'example_link_00001',downloads:0}))}}));
+  await page.route('**/api/files/child/access',r=>r.fulfill({json:{owner:true,inherited:[group],user_shares:[
+    {...group,id:'duplicate'}, {...direct,node_id:'child',target_name:'Дополнительный'}]}}));
+  await page.route('**/api/sync/tree?root=work',r=>r.fulfill({json:{entries:reviewRows}}));
+  await page.locator('[data-file-id=work] button[title="Ещё"]').first().click();
+  await page.locator('.ctx').getByText('Поделиться').click();
+  const view=page.locator('.modal').first();
+  await view.getByText('Сравнить права вложенных папок').click();
+  await view.getByText(/С дополнительными правами — 1/).waitFor();
+  await view.getByText('Документы · 1',{exact:true}).click();
+  await view.getByText(/Дополнительный/).waitFor();
+  const preview=view.getByRole('link',{name:/как гость/});
+  assert.equal(await preview.count(),1);
+  assert.equal(await preview.getAttribute('href'),good);
+  assert.equal(await preview.getAttribute('rel'),'noopener noreferrer');
+  await view.getByRole('button',{name:'Закрыть доступ'}).first().click();
+  const confirm=page.locator('.modal').last();
+  assert.match(await confirm.innerText(),/Редакторы/);
+  await confirm.locator('footer').getByText('Отмена').click();
+  const check=view.locator('.list-row').filter({hasText:'Редакторы'}).locator('input[type=checkbox]');
+  await check.click();
+  await page.getByText("Изменить права?", { exact:true }).waitFor();
+  assert.match(await confirm.innerText(),/Вложенных папок — 1\. Файлов — 2/);
+  await confirm.locator('footer').getByText('Отмена').click();
+  assert(!(await check.isChecked()));
+  assert.equal(writes.length,0);
+});
+test('Pinned version verification suggests a verified neighbour and guards restore/undo',async t=>{
+  const {page}=await fixture(t,375);
+  const digest=require('node:crypto').createHash('sha256').update('good').digest('hex');
+  let current='new';
+  const versions=()=>['new','old'].map((id,i)=>({id,current:id===current,size:4,sha256:digest,created_at:'2026-01-0'+(i+1)+'T00:00:00Z'}));
+  const calls=[];
+  await page.route('**/api/files/f',r=>r.fulfill({json:{...file,version_id:current}}));
+  await page.route('**/api/files/f/versions',r=>r.fulfill({json:versions()}));
+  await page.route('**/api/files/f/content?version=*',r=>r.fulfill({body:r.request().url().endsWith('=old')?'good':'junk'}));
+  await page.route('**/api/files/f/versions/*/restore',async r=>{
+    const req=r.request();
+    calls.push([req.url().split('/').at(-2),await req.headerValue('if-match')]);
+    current=calls.length===1?'restored':'new';
+    await r.fulfill({json:{...file,version_id:current}});
+  });
+  await page.evaluate(async data=>{
+    const pane=document.createElement('section');
+    pane.id='version-review';
+    document.body.prepend(pane);
+    Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text;}}});
+    await detVersions(data,pane);
+  },file);
+  const pane=page.locator('#version-review');
+  await pane.getByText('Проверка и ссылка на редакцию').click();
+  await pane.getByText('Копировать ссылку на версию').click();
+  assert.equal(await page.evaluate(()=>window.copied),site+'/api/files/f/content?version=new');
+  await pane.getByText('Проверить целостность').click();
+  assert.equal(await pane.getByText(/Скачать проверенную версию/).getAttribute('href'),'/api/files/f/content?version=old');
+  await pane.getByText('Восстановить',{exact:true}).click();
+  current='another';
+  await page.locator('.modal footer .primary').click();
+  await page.getByText(/Файл уже изменён/).waitFor();
+  assert.equal(calls.length,0);
+  current='new';
+  await page.evaluate(data=>detVersions(data,document.querySelector('#version-review')),file);
+  await pane.getByText('Восстановить',{exact:true}).click();
+  await page.locator('.modal footer .primary').click();
+  await page.getByRole('button',{name:'Отменить восстановление'}).click();
+  await page.getByText(/Предыдущее содержимое возвращено/).waitFor();
+  assert.deepEqual(calls,[['old','new'],['new','restored']]);
 });

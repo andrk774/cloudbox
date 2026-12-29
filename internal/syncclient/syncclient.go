@@ -33,10 +33,11 @@ import (
 )
 
 const (
-	stateFile = ".cloudbox-sync.json"
-	trashDir  = ".cloudbox-trash"
-	tmpPrefix = ".cloudbox-tmp-"
-	chunk     = 8 << 20
+	stateFile   = ".cloudbox-sync.json"
+	trashDir    = ".cloudbox-trash"
+	recoveryDir = ".cloudbox-recovered"
+	tmpPrefix   = ".cloudbox-tmp-"
+	chunk       = 8 << 20
 )
 
 type entry struct {
@@ -226,9 +227,15 @@ type localEntry struct {
 	SHA   string
 }
 
+func editorLock(name string) bool {
+	// Microsoft Office owner files and LibreOffice document locks.
+	return strings.HasPrefix(name, "~$") ||
+		(strings.HasPrefix(name, ".~lock.") && strings.HasSuffix(name, "#"))
+}
+
 func skipName(name string) bool {
 	return name == stateFile || name == stateFile+".tmp" || name == trashDir || strings.HasPrefix(name, tmpPrefix) ||
-		name == ".DS_Store" || name == "Thumbs.db" || name == "desktop.ini" || strings.HasPrefix(name, "~$")
+		name == ".DS_Store" || name == "Thumbs.db" || name == "desktop.ini" || editorLock(name) || name == recoveryDir
 }
 
 func (s *syncer) scanLocal() (map[string]localEntry, error) {
@@ -306,6 +313,9 @@ func (s *syncer) scanRemote() (map[string]remoteEntry, string, bool, error) {
 	out := map[string]remoteEntry{}
 	e2e := map[string]bool{}
 	for _, e := range resp.Entries {
+		if !e.IsDir && editorLock(path.Base(e.Path)) {
+			continue
+		}
 		if err := validateRemotePath(e.Path); err != nil {
 			return nil, "", false, fmt.Errorf("некорректный путь в ответе сервера: %w", err)
 		}
@@ -406,6 +416,19 @@ func (s *syncer) run() error {
 	if err := s.reviewDeletions(local, remote, etag); err != nil {
 		return err
 	}
+	// Do not let an older client restore a server deletion by uploading
+	// a modified local file. Save it outside the synchronised namespace
+	// before deciding whether its parent folder has also been deleted.
+	for p, l := range local {
+		prev, known := s.st.Entries[p]
+		_, exists := remote[p]
+		if !exists && known && !prev.Dir && !l.Dir && l.SHA != prev.SHA {
+			if err := s.recoverOffline(p); err != nil {
+				return err
+			}
+			delete(local, p)
+		}
+	}
 	paths := map[string]bool{}
 	for p := range local {
 		paths[p] = true
@@ -477,7 +500,7 @@ func (s *syncer) run() error {
 			rChanged := !sok || r.VersionID != prev.Ver
 			switch {
 			case lChanged && !rChanged:
-				if err := s.upload(p, dirIDs); err != nil {
+				if err := s.upload(p, dirIDs, l); err != nil {
 					return err
 				}
 			case !lChanged && rChanged:
@@ -495,7 +518,7 @@ func (s *syncer) run() error {
 					return err
 				}
 				delete(s.st.Entries, p)
-			} else if err := s.upload(p, dirIDs); err != nil {
+			} else if err := s.upload(p, dirIDs, l); err != nil {
 				return err
 			}
 		case rok && !lok:
@@ -647,7 +670,39 @@ func (s *syncer) mkdirRemote(p string, dirIDs map[string]string) error {
 	return nil
 }
 
-func (s *syncer) upload(p string, dirIDs map[string]string) error {
+func (s *syncer) recoverOffline(p string) error {
+	s.stats.conflicts++
+	if s.dry {
+		s.logf("Локальные правки будут сохранены отдельно: %s", p)
+		return nil
+	}
+	if err := rejectSymlinkPath(s.local, p); err != nil {
+		return err
+	}
+	directory := filepath.Join(s.local, recoveryDir)
+	if err := os.Mkdir(directory, 0700); err != nil && !os.IsExist(err) {
+		return err
+	}
+	if info, err := os.Lstat(directory); err != nil || !info.IsDir() || redirected(info) {
+		return errors.New("недоступна папка локальных копий " + recoveryDir)
+	}
+	// Rename inside this volume. No existing recovery file can be overwritten.
+	batch, err := os.MkdirTemp(directory, "offline-")
+	if err != nil {
+		return err
+	}
+	dst := filepath.Join(batch, filepath.FromSlash(p))
+	if err = os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
+		return err
+	}
+	if err = os.Rename(s.abs(p), dst); err != nil {
+		return err
+	}
+	s.logf("На сервере удалено. Локальные правки сохранены: %s", dst)
+	return nil
+}
+
+func (s *syncer) upload(p string, dirIDs map[string]string, expected localEntry) error {
 	parentRel, name := path.Split(p)
 	parentRel = strings.TrimSuffix(parentRel, "/")
 	if err := s.mkdirRemote(parentRel, dirIDs); err != nil && parentRel != "" {
@@ -658,17 +713,47 @@ func (s *syncer) upload(p string, dirIDs map[string]string) error {
 	if s.dry {
 		return nil
 	}
-	f, err := os.Open(s.abs(p))
+	// Freeze the reviewed local bytes before sending the first chunk. A file
+	// still being modified must be re-scanned on the next pass.
+	if err := rejectSymlinkPath(s.local, p); err != nil {
+		return err
+	}
+	source, err := os.Open(s.abs(p))
 	if err != nil {
 		return err
 	}
+	defer source.Close()
+	info, err := source.Stat()
+	if err != nil {
+		return err
+	}
+	changed := errors.New("файл изменился во время подготовки, повторите синхронизацию")
+	if !info.Mode().IsRegular() || info.Size() != expected.Size || info.ModTime().UnixNano() != expected.MTime {
+		return changed
+	}
+	if err = requireFreeSpace(s.local, expected.Size); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(s.local, tmpPrefix+"upload-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
 	defer f.Close()
-	info, err := f.Stat()
+	h := sha256.New()
+	count, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(source, expected.Size+1))
 	if err != nil {
 		return err
 	}
-	sha, err := hashFile(s.abs(p))
+	sha := hex.EncodeToString(h.Sum(nil))
+	current, err := os.Lstat(s.abs(p))
 	if err != nil {
+		return err
+	}
+	if count != expected.Size || sha != expected.SHA || !os.SameFile(info, current) || current.Size() != expected.Size || !info.ModTime().Equal(current.ModTime()) {
+		return changed
+	}
+	if _, err = f.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
 	parent := dirIDs[parentRel]
@@ -729,14 +814,28 @@ func (s *syncer) chunkedUpload(f *os.File, size int64, parent, name string, out 
 	return s.c.json("POST", "/api/uploads/"+up.ID+"/complete", nil, out)
 }
 
+var errDigestMismatch = errors.New("контрольная сумма не совпала")
+
 func (s *syncer) download(p string, r remoteEntry) error {
 	s.logf("↓ %s", p)
 	s.stats.down++
 	if s.dry {
 		return nil
 	}
+	err := s.downloadOnce(p, r)
+	if errors.Is(err, errDigestMismatch) {
+		s.logf("Повтор скачивания после ошибки проверки: %s", p)
+		return s.downloadOnce(p, r)
+	}
+	return err
+}
+
+func (s *syncer) downloadOnce(p string, r remoteEntry) error {
 	dst := s.abs(p)
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	if err := requireFreeSpace(filepath.Dir(dst), r.Size); err != nil {
 		return err
 	}
 	req, _ := http.NewRequest("GET", s.c.base+"/api/files/"+r.ID+"/content", nil)
@@ -768,7 +867,7 @@ func (s *syncer) download(p string, r remoteEntry) error {
 	sha := hex.EncodeToString(h.Sum(nil))
 	if r.SHA256 != "" && sha != r.SHA256 {
 		os.Remove(tmp.Name())
-		return fmt.Errorf("скачивание %s: контрольная сумма не совпала", p)
+		return fmt.Errorf("скачивание %s: %w", p, errDigestMismatch)
 	}
 	os.Chtimes(tmp.Name(), r.UpdatedAt, r.UpdatedAt)
 	if err := os.Rename(tmp.Name(), dst); err != nil {
