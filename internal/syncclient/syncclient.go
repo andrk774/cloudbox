@@ -329,6 +329,9 @@ func (s *syncer) scanRemote() (map[string]remoteEntry, string, bool, error) {
 			e2e[e.Path] = true
 			continue
 		}
+		if e.IsDir && e.ID == "" {
+			return nil, "", false, fmt.Errorf("сервер не вернул идентификатор папки %s", e.Path)
+		}
 		out[e.Path] = e
 	}
 	if !resp.Unchanged {
@@ -458,6 +461,12 @@ func (s *syncer) run() error {
 		r, rok := remote[p]
 		prev, sok := s.st.Entries[p]
 
+		// Move a deleted directory in one piece. Trashing its children first
+		// would create the destination and make the parent rename fail.
+		if lok && !rok && parentIn(p, deleteLocalDirs) {
+			continue
+		}
+
 		// --- папки
 		if (lok && l.Dir) || (rok && r.IsDir) || (sok && prev.Dir) {
 			switch {
@@ -504,11 +513,11 @@ func (s *syncer) run() error {
 					return err
 				}
 			case !lChanged && rChanged:
-				if err := s.download(p, r); err != nil {
+				if err := s.download(p, r, l.SHA); err != nil {
 					return err
 				}
 			default:
-				if err := s.conflict(p, r); err != nil {
+				if err := s.conflict(p, r, l.SHA); err != nil {
 					return err
 				}
 			}
@@ -527,7 +536,7 @@ func (s *syncer) run() error {
 					return err
 				}
 				delete(s.st.Entries, p)
-			} else if err := s.download(p, r); err != nil {
+			} else if err := s.download(p, r, ""); err != nil {
 				return err
 			}
 		default:
@@ -558,19 +567,8 @@ func (s *syncer) run() error {
 		s.forget(p)
 	}
 
-	// После наших изменений etag сервера поменялся — запомним свежий, чтобы следующий проход был дешёвым.
-	if s.stats.up+s.stats.delR > 0 || etag == "" {
-		var resp struct {
-			Etag string `json:"etag"`
-		}
-		q := "/api/sync/tree?etag=-"
-		if s.st.RemoteRoot != "" {
-			q += "&root=" + s.st.RemoteRoot
-		}
-		if err := s.c.json("GET", q, nil, &resp); err == nil {
-			etag = resp.Etag
-		}
-	}
+	// Cache only an ETag whose tree we reconciled. Reading a fresh tag after
+	// an upload could acknowledge unseen writes made by another client.
 	s.st.Etag = etag
 	return s.saveState()
 }
@@ -660,10 +658,13 @@ func (s *syncer) mkdirRemote(p string, dirIDs map[string]string) error {
 	err := s.c.json("POST", "/api/files/folder", map[string]string{"parent": dirIDs[parent], "name": name}, &n)
 	var ae *apiError
 	if errors.As(err, &ae) && ae.Status == 409 {
-		return nil // уже создана
+		return fmt.Errorf("папка %s изменилась на сервере, повторите синхронизацию: %w", p, err)
 	}
 	if err != nil {
 		return err
+	}
+	if n.ID == "" {
+		return fmt.Errorf("сервер не вернул идентификатор папки %s", p)
 	}
 	dirIDs[p] = n.ID
 	s.st.Entries[p] = entry{Dir: true}
@@ -816,21 +817,21 @@ func (s *syncer) chunkedUpload(f *os.File, size int64, parent, name string, out 
 
 var errDigestMismatch = errors.New("контрольная сумма не совпала")
 
-func (s *syncer) download(p string, r remoteEntry) error {
+func (s *syncer) download(p string, r remoteEntry, expectedSHA string) error {
 	s.logf("↓ %s", p)
 	s.stats.down++
 	if s.dry {
 		return nil
 	}
-	err := s.downloadOnce(p, r)
+	err := s.downloadOnce(p, r, expectedSHA)
 	if errors.Is(err, errDigestMismatch) {
 		s.logf("Повтор скачивания после ошибки проверки: %s", p)
-		return s.downloadOnce(p, r)
+		return s.downloadOnce(p, r, expectedSHA)
 	}
 	return err
 }
 
-func (s *syncer) downloadOnce(p string, r remoteEntry) error {
+func (s *syncer) downloadOnce(p string, r remoteEntry, expectedSHA string) error {
 	dst := s.abs(p)
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
@@ -869,6 +870,12 @@ func (s *syncer) downloadOnce(p string, r remoteEntry) error {
 		os.Remove(tmp.Name())
 		return fmt.Errorf("скачивание %s: %w", p, errDigestMismatch)
 	}
+	// Do not publish over a new file or a local edit made while the network
+	// request was in flight. A retry must still compare against the initial scan.
+	if err := s.checkDestination(p, expectedSHA); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
 	os.Chtimes(tmp.Name(), r.UpdatedAt, r.UpdatedAt)
 	if err := os.Rename(tmp.Name(), dst); err != nil {
 		os.Remove(tmp.Name())
@@ -882,7 +889,35 @@ func (s *syncer) downloadOnce(p string, r remoteEntry) error {
 	return nil
 }
 
-func (s *syncer) conflict(p string, r remoteEntry) error {
+func (s *syncer) checkDestination(p, expectedSHA string) error {
+	if err := rejectSymlinkPath(s.local, p); err != nil {
+		return err
+	}
+	dst := s.abs(p)
+	info, err := os.Lstat(dst)
+	if os.IsNotExist(err) && expectedSHA == "" {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if expectedSHA != "" && info.Mode().IsRegular() {
+		sha, err := hashFile(dst)
+		if err != nil {
+			return err
+		}
+		current, err := os.Lstat(dst)
+		if err != nil {
+			return err
+		}
+		if sha == expectedSHA && os.SameFile(info, current) && info.Size() == current.Size() && info.ModTime().Equal(current.ModTime()) {
+			return nil
+		}
+	}
+	return fmt.Errorf("файл %s изменился локально во время скачивания, повторите синхронизацию", p)
+}
+
+func (s *syncer) conflict(p string, r remoteEntry, expectedSHA string) error {
 	host, _ := os.Hostname()
 	ext := path.Ext(p)
 	base := strings.TrimSuffix(p, ext)
@@ -895,7 +930,7 @@ func (s *syncer) conflict(p string, r remoteEntry) error {
 	if err := preserveConflict(s.abs(p), s.abs(cp)); err != nil {
 		return err
 	}
-	return s.download(p, r) // конфликтная копия загрузится следующим проходом как новый файл
+	return s.download(p, r, expectedSHA) // конфликтная копия загрузится следующим проходом как новый файл
 }
 
 // Keep the original until a complete, verified download atomically replaces it.

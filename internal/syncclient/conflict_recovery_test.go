@@ -39,7 +39,8 @@ func TestInterruptedConflictDownloadPreservesOriginalAndBaseline(t *testing.T) {
 	}))
 	defer srv.Close()
 	s := &syncer{local: root, log: func(string, ...any) {}, c: &client{base: srv.URL, http: srv.Client()}, st: state{Entries: map[string]entry{"file.txt": {Ver: "old"}}}}
-	if err := s.conflict("file.txt", remoteEntry{ID: "file", VersionID: "new"}); err == nil {
+	sum, _ := hashFile(s.abs("file.txt"))
+	if err := s.conflict("file.txt", remoteEntry{ID: "file", VersionID: "new"}, sum); err == nil {
 		t.Fatal("accepted incomplete download")
 	}
 	got, err := os.ReadFile(filepath.Join(root, "file.txt"))

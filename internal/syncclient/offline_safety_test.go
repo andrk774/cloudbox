@@ -39,7 +39,8 @@ func TestDigestRetryNeverPublishesBadBytes(t *testing.T) {
 				t.Fatal(err)
 			}
 			s.st.Entries[path] = entry{Ver: "old"}
-			err := s.download(path, remoteEntry{ID: "id", VersionID: "new", SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("good")))})
+			sum, _ := hashFile(s.abs(path))
+			err := s.download(path, remoteEntry{ID: "id", VersionID: "new", SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("good")))}, sum)
 			if calls.Load() != 2 || (success && err != nil) || (!success && !errors.Is(err, errDigestMismatch)) {
 				t.Fatalf("unexpected result %d / %v", calls.Load(), err)
 			}
@@ -193,12 +194,12 @@ func TestFreeSpaceGuardBeforeDownload(t *testing.T) {
 	})
 	for _, value := range []string{"-1", "abc", "8796093022207"} {
 		t.Setenv("CLOUDBOX_MIN_FREE_MIB", value)
-		if s.download("check", remoteEntry{ID: "id", Size: 2}) == nil || calls.Load() != 0 {
+		if s.download("check", remoteEntry{ID: "id", Size: 2}, "") == nil || calls.Load() != 0 {
 			t.Fatal("insufficient or malformed reserve accepted")
 		}
 	}
 	t.Setenv("CLOUDBOX_MIN_FREE_MIB", "0")
-	if err := s.download("check", remoteEntry{ID: "id", Size: 2}); err != nil || calls.Load() != 1 {
+	if err := s.download("check", remoteEntry{ID: "id", Size: 2}, ""); err != nil || calls.Load() != 1 {
 		t.Fatal("disabled reserve blocked download", err)
 	}
 }
