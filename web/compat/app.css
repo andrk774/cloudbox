@@ -986,3 +986,18 @@ dialog.mfx-dialog label.mfx-master{flex-direction:row;align-items:center;backgro
 .gallery-upload input[type=file] { max-width:100%; }
 .gallery-upload input::file-selector-button { border:1px solid var(--line); background:var(--bg); color:var(--text); border-radius:8px; padding:8px 12px; font:inherit; margin-right:8px; cursor:pointer; }
 .gallery-upload .btn { justify-self:start; }
+
+.file-tools { overflow-wrap:anywhere; }
+.file-tools .ft-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:10px 0; }
+.file-tools .ft-row .grow { min-width:0; flex:1 1 12em; }
+.file-tools .ft-doc { padding:8px 0; border-bottom:1px solid var(--line,#ccc); }
+.file-tools .ft-row input[type=number] { width:6em; }
+.file-tools .ft-row .btn[aria-pressed=true] { outline:2px solid currentColor; }
+.file-tools .ft-page { overflow:auto; max-height:48vh; }
+.file-tools canvas,.file-tools .ft-preview { display:block; max-width:100%; height:auto; margin:auto; }
+.file-tools .ft-preview { max-height:35vh; object-fit:contain; }
+.file-tools .ft-pair { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin:12px 0; }
+.file-tools .ft-picture { display:grid; gap:5px; text-align:center; border:1px solid var(--line,#ccc); border-radius:12px; padding:10px; min-width:0; }
+.file-tools .ft-picture img { width:100%; height:116px; object-fit:contain; }
+.ctx { max-height:calc(100dvh - 16px); max-width:calc(100vw - 16px); overflow:auto; }
+.selbar { flex-wrap:wrap; }

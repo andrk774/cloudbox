@@ -317,3 +317,158 @@ test('OCR requires an explicit action, renders text safely and clears the privat
   assert.equal(await card.locator('pre').count(),0);
   assert.equal(await card.evaluate(x=>x.scrollWidth<=x.clientWidth+1),true);
 });
+
+async function menuTool(page, item, label) {
+  await page.evaluate(n => nodeMenu(n, 40,40,[n]), item);
+  await page.locator('.ctx').getByText(label).click();
+}
+
+async function toolReady(page, label) {
+  await page.waitForFunction(txt => document.querySelector('.file-tools')?.parentElement.innerText.includes(txt)
+    || document.querySelector('.file-tools')?.parentElement.lastChild.textContent.match(/ошиб|не удалось|недоступ|invalid|undefined|fail|error|is not|cannot|повреждён/i),label);
+  const text = await page.locator('.file-tools').locator('..').innerText();
+  assert(text.includes(label), text);
+}
+
+test('File tools · ZIP downloads only the selected entry and refuses ignored ranges', async t => {
+  const {page}=await fixture(t,390);
+  const body=Buffer.from(await page.evaluate(async()=>{
+    const {ZipWriter,Uint8ArrayWriter,TextReader,Uint8ArrayReader}=await import('/vendor/zip-reader.js');
+    const writer=new ZipWriter(new Uint8ArrayWriter(), {useWebWorkers:false,useWebAssembly:false});
+    await writer.add('other.bin',new Uint8ArrayReader(new Uint8Array(320000)),{level:0});
+    await writer.add('folder/notes.txt',new TextReader('Hello ZIP!'));
+    return Array.from(await writer.close());
+  }));
+  const n={name:'big.zip',mime:'application/zip',id:'zip',size:body.length,version_id:'z1'};
+  let bytes=0;
+  await page.route('**/api/files/zip/content?version=z1',r=>{
+    const req=r.request();
+    const [,a,b]=/^bytes=(\d+)-(\d+)$/.exec(req.headers().range);
+    const chunk=body.subarray(+a,+b+1);
+    bytes+=chunk.length;
+    return r.fulfill({status:206,headers:{'content-range':'bytes '+a+'-'+b+'/'+body.length,'content-length':String(chunk.length)},body:chunk});
+  });
+  await menuTool(page,n,'Скачать файл из ZIP');
+  await toolReady(page,'folder/notes.txt');
+  const line=page.locator('.ft-row').filter({hasText:'notes.txt'});
+  const download=page.waitForEvent('download',{timeout:6000});
+  await line.getByRole('button').click();
+  const result=await download;
+  assert.equal(result.suggestedFilename(),'notes.txt');
+  assert.equal(fs.readFileSync(await result.path(),'utf8'),'Hello ZIP!');
+  assert(bytes>0 && bytes < body.length/2,'read '+bytes+' bytes');
+  await page.keyboard.press('Escape');
+  await page.route('**/api/files/zip/content?version=z1',r=>r.fulfill({status:200,body:'no range'}));
+  await menuTool(page,n,'Скачать файл из ZIP');
+  await toolReady(page,'Частичная загрузка недоступна');
+});
+
+test('File tools · assemble selected PDF pages into a new rotated copy', async t => {
+  const {page}=await fixture(t);
+  const pdf=Buffer.from(await page.evaluate(async()=>{
+    const {PDFDocument}=await import('/vendor/pdf-lib-1.17.1.min.js');
+    const doc=await PDFDocument.create();
+    doc.addPage([80,160]);doc.addPage([210,100]);
+    return Array.from(await doc.save());
+  }));
+  const items=['one','two'].map(id=>({name:id+'.pdf',id,mime:'application/pdf',size:pdf.length,version_id:'v1'}));
+  const writes=[];
+  for(const item of items) await page.route('**/api/files/'+item.id+'/content?version=v1',r=>r.fulfill({
+    contentType:item.mime,headers:{'content-length':String(pdf.length)},body:pdf}));
+  await page.route('**/api/files/upload?*',r=>{
+    const req=r.request();
+    writes.push([new URL(req.url()).searchParams,req.postDataBuffer()]);
+    return r.fulfill({status:201,json:{id:'copy',name:'Сборка.pdf',mime:'application/pdf'}});
+  });
+  await page.evaluate(items=>{state.items=items; state.selected=new Set(items.map(n=>n.id));drawList();},items);
+  await page.locator('.selbar').getByText('Собрать PDF').click();
+  await toolReady(page,'Создать PDF');
+  const input=page.getByLabel('Страницы · one.pdf');
+  await input.fill('3');
+  await page.getByText('Создать PDF',{exact:true}).click();
+  await toolReady(page,'Проверьте номера');
+  await input.fill('2');
+  await page.getByLabel('Поворот · one.pdf').selectOption('90');
+  await page.getByLabel('Страницы · two.pdf').fill('1');
+  await page.getByText('Создать PDF',{exact:true}).click();
+  await toolReady(page,'Копия готова');
+  assert.equal(writes.length,0);
+  await page.getByText('Сохранить копию в CloudBox',{exact:true}).click();
+  await toolReady(page,'Копия сохранена');
+  assert.equal(writes.length,1);
+  assert.equal(writes[0][0].get('conflict'),'rename');
+  assert(!writes[0][0].has('parent'));
+  if (process.env.CB_PDFCPU) {
+    require('node:child_process').execFileSync(process.env.CB_PDFCPU, ['validate','--offline','--conf','disable','-'],
+      {input:writes[0][1],timeout:15000,stdio:['pipe','pipe','pipe']});
+  }
+  assert.deepEqual(await page.evaluate(async data=>{
+    const {PDFDocument}=await import('/vendor/pdf-lib-1.17.1.min.js');
+    return (await PDFDocument.load(Uint8Array.from(data))).getPages().map(p=>[p.getWidth(),p.getRotation().angle]);
+  },Array.from(writes[0][1])),[[210,90],[80,0]]);
+});
+
+test('File tools · JPEG copy strips APP1 and never creates a public link on its own',async t=>{
+  const {page,writes}=await fixture(t,390);
+  const image=Buffer.from(await page.evaluate(()=>{
+    const canvas=document.createElement('canvas');
+    canvas.width=40;canvas.height=20;
+    canvas.getContext('2d').fillRect(0,0,20,20);
+    return canvas.toDataURL('image/jpeg').split(',')[1];
+  }),'base64');
+  const tag=Buffer.from('Exif\x00\x00GPS-PRIVATE');
+  const photo=Buffer.concat([image.subarray(0,2),Buffer.from([255,225,0,tag.length+2]),tag,image.subarray(2)]);
+  const n={name:'original.jpg',id:'img',mime:'image/jpeg',size:photo.length,version_id:'v1'};
+  await page.route('**/api/files/img/content?version=v1',r=>r.fulfill({body:photo,contentType:'image/jpeg',headers:{'content-length':String(photo.length)}}));
+  await menuTool(page,n,'Копия без EXIF');
+  await toolReady(page,'Копия готова');
+  const event=page.waitForEvent('download');
+  await page.getByText('Скачать копию',{exact:true}).click();
+  const result=fs.readFileSync(await (await event).path());
+  assert.equal(result.readUInt16BE(0),0xffd8);
+  assert(!result.includes(Buffer.from('Exif')) && !result.includes(tag));
+  assert.deepEqual(writes,[]);
+});
+
+test('File tools · compare PDF versions and review similar photo pairs explicitly',async t=>{
+  const {page,writes}=await fixture(t);
+  const n={id:'scan',name:'contract.pdf',version_id:'new',mime:'application/pdf',size:125};
+  const versions=['new','old'].map(id=>({id,current:id==='new',size:125,sha256:'f'.repeat(64),created_at:'2026-01-01T00:00:00Z'}));
+  await page.route('**/api/files/scan/versions',r=>r.fulfill({json:versions}));
+  const images=await page.evaluate(()=>[0,1].map(i=>{
+    const canvas=document.createElement('canvas');
+    canvas.width=80;canvas.height=50;
+    const ctx=canvas.getContext('2d');
+    ctx.fillStyle='white';ctx.fillRect(0,0,80,50);
+    if (i) {ctx.fillStyle='black';ctx.fillRect(10,10,12,18);}
+    return canvas.toDataURL().split(',')[1];
+  }));
+  await page.route('**/api/files/scan/scan-page?*',r=>{
+    const q=new URL(r.request().url()).searchParams;
+    const body=Buffer.from(images[q.get('version')==='new'?1:0],'base64');
+    return r.fulfill({contentType:'image/png',body});
+  });
+  await page.evaluate(async n=>{
+    const pane=document.createElement('section');
+    document.body.prepend(pane);
+    await detVersions(n,pane);
+  },n);
+  await page.getByText('Сравнить сканы',{exact:true}).click();
+  await toolReady(page,'Красным отмечены');
+  assert((await page.locator('.ft-page canvas').evaluate(c=>c.getContext('2d').getImageData(14,14,1,1).data[0]))>150);
+  await page.keyboard.press('Escape');
+  let called=0;
+  await page.route('**/api/similar-photos',r=>{
+    called++;
+    const [A,B]=photos;
+    return r.fulfill({json:{pairs:[{A,B}],checked:2,skipped:0}});
+  });
+  await page.evaluate(()=>runFileTool('pairs'));
+  await toolReady(page,'Найти похожие пары');
+  assert.equal(called,0);
+  await page.getByText('Найти похожие пары').click();
+  await toolReady(page,'Сходство приблизительное');
+  assert.equal(await page.locator('.ft-pair a').count(),2);
+  assert.equal(called,1);
+  assert.deepEqual(writes,[]);
+});

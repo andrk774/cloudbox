@@ -54,7 +54,7 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/report-ui" --no-fund --no-audit --ignore-scripts playwright@1.65.0
           export NODE_PATH="$RUNNER_TEMP/report-ui/node_modules"
           node tools/test-report-table-breaks.cjs
-          CHROME="$CHROME_PATH" node --test --test-name-pattern='OCR' scripts/file-ui.test.cjs
+          CHROME="$CHROME_PATH" node --test --test-name-pattern='OCR|File tools' scripts/file-ui.test.cjs
       - name: Toxiproxy для проверки возобновления загрузки
         run: |
           cd "$RUNNER_TEMP"

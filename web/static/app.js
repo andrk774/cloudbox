@@ -320,7 +320,7 @@ function contextMenu(x, y, items) {
 }
 function closeCtx() { if (ctxEl) { ctxEl.remove(); ctxEl = null; } }
 document.addEventListener('mousedown', e => { if (ctxEl && !ctxEl.contains(e.target)) closeCtx(); });
-document.addEventListener('scroll', closeCtx, true);
+document.addEventListener('scroll', e => { if (!ctxEl?.contains(e.target)) closeCtx(); }, true);
 
 // ---------- состояние ----------
 const state = {
@@ -738,6 +738,7 @@ function renderQuota() {
   const pct = u.quota_bytes > 0 ? Math.min(100, u.used_bytes / u.quota_bytes * 100) : 0;
   els.quota.replaceChildren(...[
     h('button',{class:'btn',onclick:()=>duplicateReport()},document.documentElement.lang==='en'?'Find duplicates':'Найти копии'),
+    h('button', {class:'btn', onclick:() => runFileTool('pairs')}, 'Похожие фото'),
     h('div', null, 'Занято ', fmtSize(u.used_bytes), u.quota_bytes > 0 ? ' из ' + fmtSize(u.quota_bytes) : ''),
     u.quota_bytes > 0 ? h('div', { class: 'bar' + (pct > 90 ? ' warn' : '') }, h('div', { style: `width:${pct}%` })) : null].filter(Boolean));
 }
@@ -991,6 +992,10 @@ function drawBaseList(opts = lastListOpts) {
     const canW = sel.every(writable) && (state.view !== 'files' || state.canWrite);
     kids.push(h('div', { class: 'selbar' },
       h('span', { class: 'count' }, 'Выбрано: ' + sel.length),
+      sel.length && sel.every(n => !n.is_dir && !n.e2e && isPDF(n)) ?
+        h('button', {class:'btn', onclick:() => runFileTool('assemble', sel)}, 'Собрать PDF') : null,
+      sel.length >= 2 && sel.every(canCleanPhoto) ?
+        h('button', {class:'btn', onclick:() => runFileTool('pairs', sel)}, 'Похожие фото') : null,
       canW ? h('button', { class: 'btn', onclick: () => moveDialog(sel, false) }, 'Переместить') : null,
       h('button', { class: 'btn', onclick: () => moveDialog(sel, true) }, 'Копировать к себе'),
       canW ? h('button', { class: 'btn danger', onclick: () => trashNodes(sel) }, 'Удалить') : null,
@@ -1113,6 +1118,14 @@ function openNode(n, list) {
   else location.href = `/api/files/${n.id}/content`;
 }
 
+function runFileTool(action, ...args) {
+  import('/file-tools.js').then(tools => tools[action](...args)).catch(report);
+}
+
+function canCleanPhoto(n) {
+  return !n.is_dir && !n.e2e && ['image/jpeg', 'image/png', 'image/webp'].includes(n.mime);
+}
+
 function nodeMenu(n, x, y, list) {
   if (n.e2e) { e2eRootMenu(n, x, y); return; } // шаринг, просмотр, теги и т. п. для шифротекста бессмысленны
   const w = writable(n) && (state.view !== 'files' || state.canWrite);
@@ -1122,6 +1135,9 @@ function nodeMenu(n, x, y, list) {
     if (canOffice(n)) items.push({ icon: '📝', label: 'Открыть в редакторе', onClick: () => window.open('/office/' + n.id, '_blank') });
     if (isText(n) && n.size < 2 * 1024 * 1024) items.push({ icon: '✏️', label: w ? 'Редактировать' : 'Открыть', onClick: () => editorDialog(n) });
     if (canPreview(n)) items.push({ icon: '👁', label: 'Просмотр', onClick: () => preview(n, list.filter(canPreview)) });
+    if (extOf(n) === 'zip') items.push({ icon:'🗜️', label:'Скачать файл из ZIP', onClick:() => runFileTool('zip', n) });
+    if (isPDF(n)) items.push({ icon:'📄', label:'Собрать PDF', onClick:() => runFileTool('assemble', [n]) });
+    if (canCleanPhoto(n)) items.push({ icon:'📷', label:'Копия без EXIF', onClick:() => runFileTool('privatePhoto', n) });
     items.push({ icon: '⬇', label: 'Скачать', onClick: () => { location.href = `/api/files/${n.id}/content`; } });
   }
   if (n.is_dir) items.push({ icon: '🗜️', label: 'Скачать ZIP', onClick: () => { location.href = `/api/files/${n.id}/zip`; } });
@@ -1515,6 +1531,7 @@ function shareDialog(n) {
     body.replaceChildren(
       ...(picker ? [chatShare.hint()] : direct.filter(Boolean)),
       h('h4', { class: 'sect' }, '🔗 Публичные ссылки'),
+      canCleanPhoto(n) ? h('button', {class:'btn', onclick:() => { m.close(); runFileTool('privatePhoto', n); }}, 'Создать копию без EXIF') : null,
       acc.links.length ? h('div', null, acc.links.map(sh => shareRow(sh, load))) : h('div', { class: 'hint' }, 'Ссылок нет.'),
       n.is_dir ? folderLinkReview(n, load) : null,
       h('div', { class: 'card', style: 'padding:12px;margin:8px 0 0;max-width:none' },
@@ -1845,6 +1862,8 @@ async function detVersions(n, pane) {
     };
     for(const select of [from,to])select.onchange=()=>out.replaceChildren();
     comparison.append(h('h3',null,'Сравнение версий'),h('p',{class:'hint'},'Локальное сравнение текста. Форматирование и подписи сверяйте по оригиналам.'),h('label',null,'Было ',from),h('label',null,'Стало ',to),run,out);
+    if (isPDF(n)) comparison.append(h('button', {class:'btn', type:'button',
+      onclick:() => runFileTool('compare', n, from.value, to.value)}, 'Сравнить сканы'));
   }
   pane.replaceChildren(comparison,...(!n.e2e && vs.length ? [revisionTools(n,vs)] : []), h('div', { class: 'hint' }, 'При каждой перезаписи файла сохраняется предыдущая версия.'),
     ...vs.map(v => h('div', { class: 'list-row' },
