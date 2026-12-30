@@ -91,3 +91,23 @@ func TestSmallImageNotUpscaled(t *testing.T) {
 		t.Fatalf("%dx%d", cfg.Width, cfg.Height)
 	}
 }
+
+func TestTIFFFieldBoundaries(t *testing.T) {
+	data := tiff{b: []byte{1, 2, 3, 4, 5}, bo: binary.BigEndian}
+	if value, ok := data.u16(3); !ok || value != 0x0405 {
+		t.Fatal("last full 16-bit value unreadable")
+	}
+	if value, ok := data.u32(1); !ok || value != 0x02030405 {
+		t.Fatal("last full 32-bit value unreadable")
+	}
+	for _, offset := range []int{-1, 4, 5} {
+		if _, ok := data.u16(offset); ok {
+			t.Fatal("read incomplete 16-bit field")
+		}
+	}
+	for _, offset := range []int{-1, 2, 5} {
+		if _, ok := data.u32(offset); ok {
+			t.Fatal("read incomplete 32-bit field")
+		}
+	}
+}

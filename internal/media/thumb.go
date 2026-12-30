@@ -171,9 +171,23 @@ func orient(img image.Image, o int) image.Image {
 	return dst
 }
 
+// Each subprocess gets a bounded output buffer and no application secrets.
+// Explicit Write prevents bytes.Buffer.ReadFrom from bypassing the limit.
+type thumbOutput struct {
+	data  bytes.Buffer
+	limit int
+}
+
+func (o *thumbOutput) Write(p []byte) (int, error) {
+	if len(p) > o.limit-o.data.Len() {
+		return 0, ErrUnsupported
+	}
+	return o.data.Write(p)
+}
+
 // externalThumb — кадр видео через ffmpeg или первая страница PDF через pdftoppm.
 func externalThumb(ctx context.Context, src io.ReadSeeker, srcSize int64, tmpDir string, size int, kind string) ([]byte, error) {
-	if srcSize > 4<<30 {
+	if srcSize < 1 || srcSize > 4<<30 {
 		return nil, ErrUnsupported
 	}
 	f, err := os.CreateTemp(tmpDir, "thumbsrc-*")
@@ -185,41 +199,50 @@ func externalThumb(ctx context.Context, src io.ReadSeeker, srcSize int64, tmpDir
 		f.Close()
 		return nil, err
 	}
-	if _, err := io.Copy(f, src); err != nil {
-		f.Close()
+	n, err := io.Copy(f, io.LimitReader(src, srcSize+1))
+	closeErr := f.Close()
+	if err != nil {
 		return nil, err
 	}
-	f.Close()
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	if n != srcSize {
+		return nil, ErrUnsupported
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	var cmd *exec.Cmd
 	if kind == "video" {
 		vf := fmt.Sprintf("thumbnail,scale=%d:%d:force_original_aspect_ratio=decrease", size, size)
-		cmd = exec.CommandContext(ctx, "ffmpeg", "-v", "error", "-ss", "1", "-i", f.Name(),
+		cmd = exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file", "-ss", "1", "-i", f.Name(),
 			"-frames:v", "1", "-vf", vf, "-q:v", "4", "-f", "image2", "-c:v", "mjpeg", "pipe:1")
 	} else {
 		cmd = exec.CommandContext(ctx, "pdftoppm", "-f", "1", "-l", "1", "-singlefile", "-jpeg",
 			"-scale-to", strconv.Itoa(size), f.Name())
 	}
-	var out, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &stderr
-	err = cmd.Run()
-	if (err != nil || out.Len() == 0) && kind == "video" {
+	out, stderr := thumbOutput{limit: 8 << 20}, thumbOutput{limit: 8 << 10}
+	run := func(cmd *exec.Cmd) error {
+		cmd.Env = []string{"OMP_THREAD_LIMIT=1"}
+		cmd.Stdout, cmd.Stderr = &out, &stderr
+		return cmd.Run()
+	}
+	err = run(cmd)
+	if (err != nil || out.data.Len() == 0) && kind == "video" {
 		// очень короткое видео: пробуем первый кадр
-		cmd = exec.CommandContext(ctx, "ffmpeg", "-v", "error", "-i", f.Name(), "-frames:v", "1",
+		cmd = exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file", "-i", f.Name(), "-frames:v", "1",
 			"-vf", fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=decrease", size, size),
 			"-q:v", "4", "-f", "image2", "-c:v", "mjpeg", "pipe:1")
-		out.Reset()
-		stderr.Reset()
-		cmd.Stdout, cmd.Stderr = &out, &stderr
-		err = cmd.Run()
+		out.data.Reset()
+		stderr.data.Reset()
+		err = run(cmd)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%s: %v %s", kind, err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("%s: %v %s", kind, err, strings.TrimSpace(stderr.data.String()))
 	}
-	if out.Len() == 0 {
+	if out.data.Len() == 0 {
 		return nil, ErrUnsupported
 	}
-	return out.Bytes(), nil
+	return out.data.Bytes(), nil
 }

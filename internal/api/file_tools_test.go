@@ -13,6 +13,7 @@ import (
 
 	"github.com/andrk774/cloudbox/internal/auth"
 	"github.com/andrk774/cloudbox/internal/files"
+	"github.com/andrk774/cloudbox/internal/media"
 	"github.com/andrk774/cloudbox/internal/storage"
 )
 
@@ -71,9 +72,9 @@ func TestFileTools(t *testing.T) {
 	if err := jpeg.Encode(&jpegData, img, nil); err != nil {
 		t.Fatal(err)
 	}
-	orig := write(1, "original.png", pngData)
+	orig := write(1, "O'Neil_100%.png", pngData)
 	shrunk := write(1, "compressed.jpg", jpegData.Bytes())
-	write(2, "hidden-foreign.jpg", jpegData.Bytes())
+	foreign := write(2, "hidden-foreign.jpg", jpegData.Bytes())
 	secret := write(1, "hidden-secret.png", pngData)
 	trashed := write(1, "hidden-trash.png", pngData)
 	query("UPDATE nodes SET e2e=true WHERE id=$1", secret.ID)
@@ -90,9 +91,13 @@ func TestFileTools(t *testing.T) {
 	}
 	for _, q := range []string{"{}", fmt.Sprintf(`{"ids":["%s","%s"]}`, orig.ID, shrunk.ID)} {
 		data := request(1, q, 200)
-		if !strings.Contains(data, `"checked":2`) || !strings.Contains(data, "original.png") || !strings.Contains(data, "compressed.jpg") || strings.Contains(data, "hidden") || strings.Contains(data, *orig.VersionID) {
+		if !strings.Contains(data, `"checked":2`) || !strings.Contains(data, "O'Neil_100%.png") || !strings.Contains(data, "compressed.jpg") || strings.Contains(data, "hidden") || strings.Contains(data, *orig.VersionID) {
 			t.Fatal(data)
 		}
+	}
+	mixed := request(1, fmt.Sprintf(`{"ids":["%s","%s"]}`, orig.ID, foreign.ID), 200)
+	if !strings.Contains(mixed, `"checked":1`) || !strings.Contains(mixed, `"skipped":1`) || strings.Contains(mixed, "hidden") {
+		t.Fatal("owner scope not enforced for selected files", mixed)
 	}
 	request(1, `{"ids":["x"]}`, 400)
 	query(`UPDATE ai_settings SET config='{"disable_duplicates":true}' WHERE id=1`)
@@ -100,7 +105,15 @@ func TestFileTools(t *testing.T) {
 	if _, err := exec.LookPath("pdftoppm"); err != nil {
 		t.Skip("requires poppler")
 	}
-	pdf := write(1, "scan.pdf", sampleDocument())
+	document := sampleDocument()
+	thumbnail, err := media.Thumbnail(ctx, bytes.NewReader(document), int64(len(document)), "application/pdf", 128, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := jpeg.DecodeConfig(bytes.NewReader(thumbnail)); err != nil || cfg.Width != 128 || cfg.Width <= cfg.Height {
+		t.Fatal("expected a scaled preview of the first PDF page", cfg, err)
+	}
+	pdf := write(1, "scan.pdf", document)
 	getPage := func(uid int64, v, page string, code int) {
 		t.Helper()
 		r := httptest.NewRequest("GET", "/api/files/"+pdf.ID+"/scan-page?version="+v+"&page="+page, nil)

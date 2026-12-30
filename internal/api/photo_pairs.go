@@ -3,9 +3,12 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"image/jpeg"
+	"io"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/andrk774/cloudbox/internal/files"
@@ -48,21 +51,46 @@ func findPhotoPairs(photos []photoCandidate) []photoPair {
 	return pairs
 }
 
+// An empty object or an empty ids list selects recent photos. Accept exactly
+// one object, with at most one "ids" key, so an invalid selection cannot
+// silently become a request for the recent-photo report.
+func photoSelection(r io.Reader) ([]string, bool) {
+	dec := json.NewDecoder(r)
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, false
+	}
+	var ids []string
+	if dec.More() {
+		if key, err := dec.Token(); err != nil || key != "ids" {
+			return nil, false
+		}
+		if err := dec.Decode(&ids); err != nil || ids == nil || len(ids) == 1 || len(ids) > photoLimit {
+			return nil, false
+		}
+	}
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+		return nil, false
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, false
+	}
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		key := strings.ToLower(id)
+		if !files.ValidID(id) || seen[key] {
+			return nil, false
+		}
+		seen[key] = true
+	}
+	return ids, true
+}
+
 func (s *Server) similarPhotos(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
-	var in struct {
-		IDs []string `json:"ids"`
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, 8192)
-	if readJSON(r, &in) != nil || len(in.IDs) > photoLimit || len(in.IDs) == 1 {
-		writeErr(w, 400, "Выберите от 2 до 60 снимков или используйте последние фото")
+	ids, ok := photoSelection(http.MaxBytesReader(w, r.Body, 8192))
+	if !ok {
+		writeErr(w, 400, "Выберите от 2 до 60 разных снимков или используйте последние фото")
 		return
-	}
-	for _, id := range in.IDs {
-		if !files.ValidID(id) {
-			writeErr(w, 400, "Неверный файл")
-			return
-		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
@@ -89,7 +117,7 @@ func (s *Server) similarPhotos(w http.ResponseWriter, r *http.Request) {
         WHERE n.owner_id=$1 AND n.deleted_at IS NULL AND NOT n.e2e AND NOT n.is_dir
           AND n.mime IN ('image/jpeg','image/png','image/webp') AND v.size BETWEEN 1 AND 20971520
           AND ($2 OR n.id=ANY($3::uuid[]))
-        ORDER BY n.updated_at DESC,n.id LIMIT $4`, uid, len(in.IDs) == 0, pq.Array(in.IDs), photoLimit)
+        ORDER BY n.updated_at DESC,n.id LIMIT $4`, uid, len(ids) == 0, pq.Array(ids), photoLimit)
 	if err != nil {
 		fail(w, err)
 		return
@@ -139,6 +167,6 @@ func (s *Server) similarPhotos(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	pairs := findPhotoPairs(valid)
-	writeJSON(w, 200, map[string]any{"checked": len(valid), "skipped": max(len(photos), len(in.IDs)) - len(valid),
+	writeJSON(w, 200, map[string]any{"checked": len(valid), "skipped": max(len(photos), len(ids)) - len(valid),
 		"more": len(pairs) > 30, "pairs": pairs[:min(30, len(pairs))]})
 }

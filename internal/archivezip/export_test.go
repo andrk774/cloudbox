@@ -99,3 +99,26 @@ func TestExportDiskFailureCannotSucceed(t *testing.T) {
 		t.Fatal("disk failure accepted")
 	}
 }
+
+type nestedFolders struct {
+	fixtureSource
+	left int
+}
+
+func (s *nestedFolders) List(context.Context, Entry) ([]Entry, error) {
+	if s.left == 0 {
+		return nil, nil
+	}
+	s.left--
+	return []Entry{{Name: "d", Directory: true}}, nil
+}
+
+func TestExportDepthLimit(t *testing.T) {
+	for _, depth := range []int{128, 129} {
+		source := &nestedFolders{left: depth}
+		report, err := Build(t.Context(), source, Entry{Name: "Root", Directory: true}, io.Discard)
+		if (err == nil) != (depth == 128) || report.Complete != (depth == 128) || report.Scanned != depth+1 {
+			t.Fatalf("depth %d: complete=%v, checked=%d, error=%v", depth, report.Complete, report.Scanned, err)
+		}
+	}
+}

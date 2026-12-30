@@ -460,7 +460,7 @@ test('File tools · compare PDF versions and review similar photo pairs explicit
   let called=0;
   await page.route('**/api/similar-photos',r=>{
     called++;
-    const [A,B]=photos;
+    const A={...photos[0],name:'Макет <b>обложки</b>.jpg'},B=photos[1];
     return r.fulfill({json:{pairs:[{A,B}],checked:2,skipped:0}});
   });
   await page.evaluate(()=>runFileTool('pairs'));
@@ -469,6 +469,8 @@ test('File tools · compare PDF versions and review similar photo pairs explicit
   await page.getByText('Найти похожие пары').click();
   await toolReady(page,'Сходство приблизительное');
   assert.equal(await page.locator('.ft-pair a').count(),2);
+  assert.equal(await page.locator('.ft-pair b').count(),0);
+  assert.equal(await page.locator('.ft-pair a span').first().textContent(),'Макет <b>обложки</b>.jpg');
   assert.equal(called,1);
   assert.deepEqual(writes,[]);
 });
