@@ -287,3 +287,33 @@ test('Pinned version verification suggests a verified neighbour and guards resto
   await page.getByText(/Предыдущее содержимое возвращено/).waitFor();
   assert.deepEqual(calls,[['old','new'],['new','restored']]);
 });
+
+test('OCR requires an explicit action, renders text safely and clears the private index', async t=>{
+  const {page}=await fixture(t,390);
+  const scan={...photos[0],version_id:'v1'};
+  const actions=[];
+  await page.route('**/api/files/p0', r=>r.fulfill({json:scan}));
+  await page.route('**/api/files/p0/ocr', r=>{
+    const req=r.request();
+    if(req.method()==='GET')return r.fulfill({json:{available:true,indexed:false,version_id:'v1'}});
+    actions.push([req.method(),req.postDataJSON()]);
+    return r.fulfill({json:{text:'<b>Счёт</b> ИТОГ итог',pages:1}});
+  });
+  await page.evaluate(n=>CloudWorkspace.open(n),scan);
+  const card=page.locator('.scan-card');
+  await card.locator('summary').click();
+  const read=card.getByRole('button',{name:'Распознать текст'});
+  await read.waitFor();
+  assert.deepEqual(actions,[]);
+  await read.click();
+  await card.getByRole('searchbox').fill('итог');
+  assert.equal(await card.locator('mark').count(),2);
+  assert.equal(await card.locator('pre b').count(),0);
+  await card.getByRole('checkbox').check();
+  await read.click();
+  await card.getByRole('button',{name:'Удалить текст из поиска'}).click();
+  await card.getByText(/Текст удалён/).waitFor();
+  assert.deepEqual(actions,[['POST',{version_id:'v1',index:false}],['POST',{version_id:'v1',index:true}],['DELETE',{version_id:'v1'}]]);
+  assert.equal(await card.locator('pre').count(),0);
+  assert.equal(await card.evaluate(x=>x.scrollWidth<=x.clientWidth+1),true);
+});

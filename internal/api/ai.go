@@ -16,7 +16,7 @@ func (s *Server) aiStatus(w http.ResponseWriter, r *http.Request) {
 		fail(w, e)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"text": key != "" && c.Model != "" && c.Allows(userFrom(r).ID, userFrom(r).IsAdmin), "images": false, "ocr": false, "speech": false})
+	writeJSON(w, 200, map[string]any{"text": key != "" && c.Model != "" && c.Allows(userFrom(r).ID, userFrom(r).IsAdmin), "images": false, "ocr": textext.OCRAvailable(), "speech": false})
 }
 func (s *Server) aiSettings(w http.ResponseWriter, r *http.Request) {
 	svc := s.aiService()

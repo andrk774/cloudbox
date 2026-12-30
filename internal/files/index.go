@@ -132,7 +132,19 @@ func (s *Service) search(ctx context.Context, uid int64, q string, shared bool) 
 		like = strings.ToLower(like)
 	}
 	visible, access, owner := "", "WHERE n.owner_id=$1", "''::text, false"
+	// Select an OCR hit only for the owner and the exact current version.
+	// If both sources match, prefer the native text. A lateral lookup
+	// prevents duplicate files and preserves native PDF search.
+	textJoin := `LEFT JOIN LATERAL (
+		SELECT content,tsv FROM node_text WHERE node_id=n.id AND version_id=n.current_version_id
+			AND (tsv @@ tq.r OR tsv @@ tq.s)
+		UNION ALL
+		SELECT content,tsv FROM private_ocr WHERE node_id=n.id AND version_id=n.current_version_id
+			AND owner_id=n.owner_id AND owner_id=$1 AND (tsv @@ tq.r OR tsv @@ tq.s)
+		LIMIT 1
+	) t ON true`
 	if shared {
+		textJoin = `LEFT JOIN node_text t ON t.node_id=n.id AND t.version_id=n.current_version_id`
 		// UNION bounds the number of rows per node to two, even when
 		// overlapping shares grant different permissions to the same user.
 		visible = `RECURSIVE visible(id,owner_id,can_write) AS (
@@ -160,8 +172,7 @@ func (s *Service) search(ctx context.Context, uid int64, q string, shared bool) 
 		       (`+name+` ILIKE '%' || $2 || '%') AS name_hit,
 		       COALESCE(ts_rank(t.tsv, tq.r), 0) AS rank, `+owner+`
 		FROM nodes n CROSS JOIN tq
-		LEFT JOIN node_text t ON t.node_id=n.id AND t.version_id=n.current_version_id
-		`+access+` AND n.deleted_at IS NULL AND NOT n.e2e
+		`+textJoin+" "+access+` AND n.deleted_at IS NULL AND NOT n.e2e
 		  AND (`+name+` ILIKE '%' || $2 || '%' OR (t.tsv IS NOT NULL AND (t.tsv @@ tq.r OR t.tsv @@ tq.s)))
 		ORDER BY name_hit DESC, n.is_dir DESC, rank DESC, n.updated_at DESC, n.id
 		LIMIT 200`, uid, like, q)

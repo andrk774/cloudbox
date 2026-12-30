@@ -77,6 +77,7 @@ window.CloudWorkspace = (() => {
       h('dl',{class:'cw-metadata'},h('dt',null,'Размер'),h('dd',null,n.is_dir?'—':fmtSize(full.size)),h('dt',null,'Изменён'),h('dd',null,fmtDate(full.updated_at)),h('dt',null,'Тип'),h('dd',null,full.is_dir?'Папка':full.mime||'Файл'),h('dt',null,'Доступ'),h('dd',null,writable(full)?'Чтение и изменение':'Только просмотр')),
       h('div',{class:'cw-panel-actions'},h('a',{class:'btn primary',href:'/api/files/'+n.id+(n.is_dir?'/zip':'/content')},icon('download'),'Скачать'),h('button',{class:'btn',onclick:()=>show('access')},'Поделиться')),
       h('button',{class:'btn ghost',onclick:()=>{tab='comments';buildPanel();}},'Комментарии'),h('button',{class:'btn ghost',onclick:()=>{tab='tags';buildPanel();}},'Теги')].filter(Boolean));
+    appendOCR(full,target);
   }
   async function access(n,target){const data=await api('GET','/api/files/'+n.id+'/access');target.replaceChildren(h('div',{class:'cw-access-summary'},icon('lock'),h('h3',null,data.owner?'Вы управляете доступом':'Доступ к файлу'),h('p',null,data.owner?'Файл доступен вам и указанным ниже участникам.':('Владелец: '+data.owner_name+'. '+(data.can_write?'Вы можете изменять файл.':'Только просмотр.')))),
       ...[...(data.user_shares||[]),...(data.inherited||[])].map(u=>h('div',{class:'cw-member'},h('span',{class:'cw-avatar'},(u.target_name||'?')[0].toUpperCase()),h('div',null,h('strong',null,u.target_name),h('small',null,(u.can_write?'Может изменять':'Может просматривать')+' · '+Connections.until(u.expires_at)+(u.node_id!==n.id?' · через папку':''))))),

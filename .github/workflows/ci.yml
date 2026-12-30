@@ -33,7 +33,7 @@ jobs:
       - name: Системные утилиты (миниатюры, PDF, резервное восстановление)
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg poppler-utils postgresql-common python3-yaml python3-jsonschema
+          sudo apt-get install -y ffmpeg poppler-utils tesseract-ocr tesseract-ocr-rus tesseract-ocr-eng postgresql-common python3-yaml python3-jsonschema
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get install -y postgresql-client-16
           echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
@@ -54,12 +54,24 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/report-ui" --no-fund --no-audit --ignore-scripts playwright@1.65.0
           export NODE_PATH="$RUNNER_TEMP/report-ui/node_modules"
           node tools/test-report-table-breaks.cjs
+          CHROME="$CHROME_PATH" node --test --test-name-pattern='OCR' scripts/file-ui.test.cjs
+      - name: Toxiproxy для проверки возобновления загрузки
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 --max-time 60 https://github.com/Shopify/toxiproxy/releases/download/v2.13.0/toxiproxy-server-linux-amd64 -o toxiproxy-server
+          echo 'bf529e8bb9a05cd293f45a3f1d0aa66ff9469680dcdca7e0ebeae21f1b83de89  toxiproxy-server' | sha256sum -c -
+          chmod 700 toxiproxy-server
       - name: Unit-тесты
         env:
           TEST_DATABASE_URL: postgres://cloudbox:cloudbox@127.0.0.1:5432/cloudbox?sslmode=disable
           CB_TEST_DATABASE_URL: postgres://cloudbox:cloudbox@127.0.0.1:5432/cloudbox?sslmode=disable
           CB_BACKUP_TEST_ADMIN_URL: postgres://cloudbox:cloudbox@127.0.0.1:5432/postgres?sslmode=disable
         run: |
+          export CB_TOXIPROXY_PORT=8474 CB_REQUIRE_OCR=1
+          "$RUNNER_TEMP/toxiproxy-server" -host 127.0.0.1 -port "$CB_TOXIPROXY_PORT" >"$RUNNER_TEMP/toxiproxy.log" 2>&1 &
+          proxy_pid=$!
+          trap 'kill "$proxy_pid" 2>/dev/null || true' EXIT
+          curl -fsS --retry 5 --retry-connrefused "http://127.0.0.1:$CB_TOXIPROXY_PORT/version"
           go test -race ./...
           go test -race ./internal/talk -run 'TestSFU(ForwardsMedia|DefersOfferUntilInitialAnswer)$' -count=10 -timeout=5m
           node scripts/e2e_crypto_unit.mjs

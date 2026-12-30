@@ -1,6 +1,6 @@
 'use strict';
 /* Service worker CloudBox: установка как приложение (PWA) и приём файлов из меню «Поделиться» (Android). */
-const SHELL = 'cloudbox-shell-v8-chat-share';
+const SHELL = 'cloudbox-shell-v9-local-ocr';
 const ASSETS = ['/', '/app.css', '/workspace.css', '/app.js', '/ai.js', '/workspace.js', '/views.js', '/talk.js', '/mail.js', '/e2e.js', '/md.js', '/vendor/purify.min.js', '/vendor/qrcode.js', '/icon.svg'];
 
 self.addEventListener('install', e => { e.waitUntil(caches.open(SHELL).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting())); });

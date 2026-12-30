@@ -52,3 +52,90 @@ async function aiSettingsCard(){
  }catch(e){card.append(h('p',{class:'error'},e.message));}
  return card;
 }
+
+// Separate from model prompts. Nothing is extracted until the owner clicks.
+function appendOCR(file, pane) {
+  if (file.is_dir || file.owner || file.e2e || !file.version_id ||
+      !(/\.(png|jpe?g|pdf)$/i.test(file.name) || /^(application\/pdf|image\/(jpeg|png))$/.test(file.mime))) return;
+  const path = '/api/files/' + file.id + '/ocr';
+  const info = h('p', {class:'hint', role:'status'});
+  const choice = h('input', {type:'checkbox', autocomplete:'off'});
+  const label = h('label', {class:'check'}, choice, 'Сохранить текст для поиска только в моих файлах');
+  const start = h('button', {type:'button', class:'btn primary'}, 'Распознать текст');
+  const clear = h('button', {type:'button', class:'btn'}, 'Удалить текст из поиска');
+  const result = h('div');
+  const details = h('details', {class:'scan-card'}, h('summary', null, 'Текст со скана'),
+    h('p', {class:'hint'}, 'Русский и английский на сервере CloudBox. Без передачи стороннему ИИ. До 20 МиБ и первых 5 страниц PDF.'),
+    info, label, start, clear, result);
+  let loaded = false, indexed = false, busy = false;
+  label.hidden = start.hidden = clear.hidden = true;
+  function setBusy(value) {
+    busy = start.disabled = clear.disabled = choice.disabled = value;
+  }
+  function setIndexed(value) {
+    indexed = value;
+    clear.hidden = !indexed;
+    label.hidden = indexed || start.hidden;
+    choice.checked = false;
+  }
+  details.ontoggle = async () => {
+    if (!details.open || loaded || busy) return;
+    setBusy(true);
+    info.textContent = 'Проверяем доступность…';
+    try {
+      const status = await api('GET', path);
+      if (status.version_id !== file.version_id) throw Error('Файл изменился. Откройте его заново.');
+      start.hidden = !status.available || file.size > 20*1024*1024;
+      setIndexed(status.indexed);
+      info.textContent = !status.available ? 'Распознавание недоступно.' :
+        start.hidden ? 'Файл больше 20 МиБ.' : indexed ? 'Текст уже доступен в личном поиске.' : '';
+      loaded = true;
+    } catch(e) { info.textContent = e.message; }
+    finally { setBusy(false); }
+  };
+  clear.onclick = async () => {
+    if (busy || !indexed) return;
+    setBusy(true);
+    try {
+      await api('DELETE', path, {version_id:file.version_id});
+      setIndexed(false);
+      info.textContent = 'Текст удалён из поиска. Файл сохранён.';
+      result.replaceChildren();
+    } catch (e) { info.textContent = e.message; }
+    finally { setBusy(false); }
+  };
+  start.onclick = async () => {
+    if (busy || !loaded || start.hidden) return;
+    setBusy(true);
+    info.textContent = 'Читаем скан…';
+    const save = choice.checked && !indexed;
+    try {
+      const data = await api('POST', path, {version_id:file.version_id, index:save});
+      setIndexed(indexed || save);
+      info.textContent = (data.pdf ? 'Обработано страниц с начала документа — '+data.pages+'. ' : '') +
+        (indexed ? 'Текст доступен в личном поиске. ' : '') + 'Проверьте важные сведения по оригиналу.';
+      const text = h('pre', null, data.text);
+      const search = h('input', {type:'search', maxlength:150, placeholder:'Найти в тексте', 'aria-label':'Найти в тексте скана'});
+      const count = h('span', {class:'hint', role:'status'});
+      const source = data.text.toLowerCase();
+      search.oninput = () => {
+        const query = search.value.toLowerCase().trim();
+        let cursor = 0, matches = 0, found;
+        const nodes = [];
+        while (query && (found = source.indexOf(query, cursor)) !== -1) {
+          if (++matches <= 150) {
+            nodes.push(data.text.slice(cursor,found), h('mark', null, data.text.slice(found,found+query.length)));
+          } else if (matches === 151) nodes.push(data.text.slice(cursor));
+          cursor = found + query.length;
+        }
+        if (matches <= 150) nodes.push(data.text.slice(cursor));
+        text.replaceChildren(...nodes);
+        text.scrollTop = text.querySelector('mark')?.offsetTop || 0;
+        count.textContent = query ? 'Найдено — '+matches+(matches>150?' · выделены первые 150':'') : '';
+      };
+      result.replaceChildren(search, count, text);
+    } catch (e) { info.textContent = e.message; }
+    finally { choice.checked = false; setBusy(false); }
+  };
+  pane.append(details);
+}

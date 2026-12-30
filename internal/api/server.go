@@ -133,6 +133,9 @@ func (s *Server) Handler() http.Handler {
 	h("PUT /api/admin/ai", s.admin(s.aiSettings))
 	h("POST /api/admin/ai/test", s.admin(s.aiTest))
 	h("POST /api/files/{id}/ai/summary", s.need(s.aiSummary))
+	h("POST /api/files/{id}/ocr", s.need(s.fileOCR))
+	h("GET /api/files/{id}/ocr", s.need(s.fileOCR))
+	h("DELETE /api/files/{id}/ocr", s.need(s.fileOCR))
 	// --- файлы
 	h("GET /api/files", s.need(s.listFiles))
 	h("GET /api/files/{id}", s.need(s.getFile))

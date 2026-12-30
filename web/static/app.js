@@ -1678,6 +1678,7 @@ async function detInfo(n, pane) {
       !full.is_dir ? h('a', { class: 'btn', href: `/api/files/${full.id}/content` }, '⬇ Скачать') : h('a', { class: 'btn', href: `/api/files/${full.id}/zip` }, '🗜️ ZIP'),
       h('button', { class: 'btn', onclick: () => shareDialog(full) }, '🔗 Поделиться'),
       canOffice(full) ? h('a', { class: 'btn', href: '/office/' + full.id, target: '_blank' }, '📝 Открыть в редакторе') : null));
+  appendOCR(full,pane);
 }
 
 async function detTags(n, pane) {
