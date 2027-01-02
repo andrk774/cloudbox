@@ -166,6 +166,12 @@ func (s *Server) similarPhotos(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Count only owner-visible candidates here. Ineligible or foreign IDs do
+	// not imply a decoding failure. Keep partial reports if a pair is possible.
+	if len(valid) < 2 && len(valid) < len(photos) {
+		writeErr(w, http.StatusUnprocessableEntity, "Не удалось прочитать достаточно миниатюр. Выберите другие снимки")
+		return
+	}
 	pairs := findPhotoPairs(valid)
 	writeJSON(w, 200, map[string]any{"checked": len(valid), "skipped": max(len(photos), len(ids)) - len(valid),
 		"more": len(pairs) > 30, "pairs": pairs[:min(30, len(pairs))]})

@@ -99,6 +99,27 @@ func TestFileTools(t *testing.T) {
 	if !strings.Contains(mixed, `"checked":1`) || !strings.Contains(mixed, `"skipped":1`) || strings.Contains(mixed, "hidden") {
 		t.Fatal("owner scope not enforced for selected files", mixed)
 	}
+	// Unusable thumbnails must not be reported as a successful comparison.
+	broken := write(1, "broken.jpg", jpegData.Bytes()[:16])
+	truncated := write(1, "truncated.png", pngData[:16])
+	// One thumbnail fails during creation, another already exists but is corrupt.
+	if err := st.Put(ctx, "badthumb", strings.NewReader("invalid"), 7); err != nil {
+		t.Fatal(err)
+	}
+	query("INSERT INTO thumbs(version_id, size, blob_key) VALUES ($1, 128, 'badthumb')", *truncated.VersionID)
+	selection := func(nodes ...*files.Node) string {
+		var ids []string
+		for _, n := range nodes {
+			ids = append(ids, `"`+n.ID+`"`)
+		}
+		return `{"ids":[` + strings.Join(ids, ",") + `]}`
+	}
+	request(1, selection(broken, truncated), 422)
+	request(1, selection(broken, orig), 422)
+	partial := request(1, selection(broken, orig, shrunk), 200)
+	if !strings.Contains(partial, `"checked":2`) || !strings.Contains(partial, `"skipped":1`) || strings.Contains(partial, "broken.jpg") {
+		t.Fatal("unexpected partial comparison", partial)
+	}
 	request(1, `{"ids":["x"]}`, 400)
 	query(`UPDATE ai_settings SET config='{"disable_duplicates":true}' WHERE id=1`)
 	request(1, "{}", 403)

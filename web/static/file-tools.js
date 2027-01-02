@@ -273,7 +273,8 @@ export function pairs(items = []) {
       h('span',null,f.name), h('small', null, fmtSize(f.size)));
     ui.body.replaceChildren(hint('Проверено снимков · ' + result.checked + ' · Пропущено · ' + result.skipped),
       ...result.pairs.map(p => h('div',{class:'ft-pair'},card(p.A),card(p.B))));
-    ui.status.textContent = result.more ? 'Показаны 30 самых близких пар' : result.pairs.length ?
+    ui.status.textContent = result.checked < 2 ? 'Для сравнения нужно хотя бы два доступных снимка' :
+      result.more ? 'Показаны 30 самых близких пар' : result.pairs.length ?
       'Сходство приблизительное. Откройте оригиналы и проверьте совпадение.' : 'Похожих пар среди проверенных фото нет';
   }, 'Сравниваем миниатюры…'), true);
   ui.body.append(hint(items.length ? 'Выбрано снимков · ' + items.length :

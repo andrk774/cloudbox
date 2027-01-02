@@ -474,3 +474,25 @@ test('File tools · compare PDF versions and review similar photo pairs explicit
   assert.equal(called,1);
   assert.deepEqual(writes,[]);
 });
+
+test('File tools · a failed or insufficient photo comparison is not an empty result', async t => {
+  const {page} = await fixture(t);
+  let reply;
+  await page.route('**/api/similar-photos', r => r.fulfill(reply));
+  for (const [response, message] of [
+    [{status:422, json:{error:'Не удалось прочитать миниатюры'}}, 'Не удалось прочитать миниатюры'],
+    [{json:{pairs:[], checked:0, skipped:2}}, 'Для сравнения нужно хотя бы два доступных снимка'],
+    [{json:{pairs:[], checked:1, skipped:1}}, 'Для сравнения нужно хотя бы два доступных снимка'],
+    [{json:{pairs:[], checked:2, skipped:0}}, 'Похожих пар среди проверенных фото нет'],
+  ]) {
+    reply = response;
+    await page.evaluate(() => runFileTool('pairs'));
+    await toolReady(page, 'Найти похожие пары');
+    await page.getByText('Найти похожие пары').click();
+    await page.waitForFunction(() =>
+      !document.querySelector('.file-tools').inert &&
+      document.querySelector('.file-tools').parentElement.lastChild.textContent.length > 0);
+    assert.equal(await page.locator('.file-tools').locator('..').locator('[role=status]').innerText(), message);
+    await page.keyboard.press('Escape');
+  }
+});
